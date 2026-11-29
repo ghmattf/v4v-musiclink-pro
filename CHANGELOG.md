@@ -3,6 +3,21 @@
 All notable changes to the V4V Music Link Resolver Pro plugin are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com/); versions follow [Semantic Versioning](https://semver.org/). The standard plugin lives in the sibling repository `ghmattf/v4v-musiclink`.
 
+## Resolver Pro (v4v-musiclink-pro) — [1.20.38] - 2026-11-29
+
+### Changed
+
+- **Social-preview wording** — `compute_preview_fields()` now builds the description through the new `preview_description()`: an album reads `{album} by {artist}. Listen with your favorite music player.` and a track reads `{track} by {artist}, from {album}. Listen with your favorite music player.` (was just `by {artist}`, 14 characters, which link-preview checkers flag as too short). A missing artist or album is dropped rather than left as a gap. A track's `og:title` is now the track title alone - the album moved into the description so the two no longer repeat each other (was `"Track" from Album`). Applies to both emitters (plugin-only `render_meta_tags()` and entire-site `rewrite_all_meta_in_html()`) and to the document title.
+
+### Added
+
+- **`og:image:alt` / `twitter:image:alt`** ("Cover art for {album}") in both emitters, emitted only when an image is present.
+
+### Notes
+
+- `og:image` is unchanged: it is the cover URL Music Index returns from the release's feed (150 px for some releases). No `og:image:width`/`height` yet - the plugin cannot know a larger file exists. First slice of O30 (short-code share links remain planned).
+- Released from a cloud session: lint passes and the description builder was spot-checked on album, track, no-artist and no-album cases, but the local `tests/` harnesses were not run.
+
 ## Resolver Pro (v4v-musiclink-pro) — [1.20.37] - 2026-11-23
 
 ### Added
