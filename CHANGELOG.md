@@ -3,6 +3,23 @@
 All notable changes to the V4V Music Link Resolver Pro plugin are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com/); versions follow [Semantic Versioning](https://semver.org/). The standard plugin lives in the sibling repository `ghmattf/v4v-musiclink`.
 
+## Resolver Pro (v4v-musiclink-pro) — [1.20.39] - 2026-11-29
+
+### Added
+
+- **Composed link-preview cards** (O30 phase 2). For a resolved release the plugin now draws two pictures and uses them as the preview image: a 1200x630 wide card (cover on the left; title, artist, album on track links, "Listen with your favorite music player." and the page address on the right) and a 1200x1200 square card (cover on top, text below). They are JPEGs of roughly 110-145 KB, small enough for messaging apps with tight preview limits. A cover under 500 px is not blown up to full size: it sits at no more than 2.5x on a blurred, darkened copy of itself.
+- `og:image` is the wide card with true `og:image:width`/`height`/`type`; in the plugin-only mode a second `og:image` carries the square card; `twitter:image` stays the wide card. A cover-only preview (feature off, unsupported text, any failure) is unchanged from 1.20.38 and carries no width/height.
+- **Settings -> Preview image: Composed card / Cover art only** (default Composed card; applies only when social link previews are not Off).
+- Cards are cached under `wp-content/uploads/v4v-musiclink-pro/cards/` and named by a hash of everything on them, so an unchanged release costs two `is_file()` checks. Drawing is limited to 12 per minute per IP, a failed release is remembered for an hour, and cards untouched for 90 days are pruned.
+- The cover is downloaded with `wp_safe_remote_get()` (public hosts only, 3 redirects, 8 s, 5 MB, JPEG/PNG/GIF/WebP only, at most 16 megapixels).
+- An embedded, subset copy of the **Inter** typeface (SIL Open Font License 1.1, full text included in the file) is written to `uploads/v4v-musiclink-pro/` on first use, because GD can only draw text from a font file and a single-file plugin cannot rely on a download. It covers Basic Latin, Latin-1, Latin Extended-A and common punctuation. If any character of the title, artist, album or page title is outside that set (Japanese, Cyrillic, emoji...) or PHP's GD lacks FreeType/JPEG, the plain cover is used instead of ever drawing missing-glyph boxes.
+
+### Notes
+
+- Adds about 160 KB (the two font subsets) to the plugin file.
+- Short-code share links, the larger remaining part of O30, are untouched.
+- Released from a cloud session: lint passes and the card drawing, caching, budget, failure, unsupported-text, setting-off and meta-tag output were exercised with a stubbed WordPress and the real 150 px cover, but the local `tests/` harnesses were not run, and it has not been seen on a live site or in a real link preview.
+
 ## Resolver Pro (v4v-musiclink-pro) — [1.20.38] - 2026-11-29
 
 ### Changed

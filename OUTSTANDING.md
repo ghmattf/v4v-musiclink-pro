@@ -380,6 +380,15 @@ README usage sections for both versions gain the attribute.
 **Status: Planned** (user picked 2026-11-29; phase 1 below is the first slice -
 implement the rest only on request).
 
+**Phase 2 (2026-11-29): implemented as Pro 1.20.39** - composed wide and square
+cards, embedded Inter subset, cached under uploads, per-IP budget, setting to
+turn it off. Not yet seen on a live link preview - check a real share. Font
+choice changed from the recommended Noto Sans to Inter: the cloud session
+could not reach the Noto download, and Inter was available to subset and
+embed with its licence text (no runtime download). Both cover Latin only, so
+non-Latin titles fall back to the plain cover. Remaining O30 work: short
+codes and the share button.
+
 **Phase 1 progress (2026-11-29):** description wording, track title and
 `og:image:alt`/`twitter:image:alt` are released as Pro 1.20.38
 (local `tests/` harnesses were not run from the cloud session - run them
