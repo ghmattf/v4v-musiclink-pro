@@ -772,6 +772,8 @@ class V4V_Music_Link_Resolver_Pro {
 			$html = $this->set_or_insert_meta( $html, 'property', 'og:image', $fields['image'], true );
 			$html = $this->set_or_insert_meta( $html, 'name', 'twitter:card', 'summary_large_image' );
 			$html = $this->set_or_insert_meta( $html, 'name', 'twitter:image', $fields['image'], true );
+			$html = $this->set_or_insert_meta( $html, 'property', 'og:image:alt', $fields['image_alt'] );
+			$html = $this->set_or_insert_meta( $html, 'name', 'twitter:image:alt', $fields['image_alt'] );
 		} else {
 			$html = $this->set_or_insert_meta( $html, 'name', 'twitter:card', 'summary' );
 		}
@@ -3051,14 +3053,22 @@ JS;
 			$release   = $this->resolve_release_meta( $album, $track, $has_track );
 
 			if ( $release['album_title'] || $release['track_title'] ) {
+				$is_track_page = $has_track && $release['track_title'];
+				$name          = $is_track_page ? $release['track_title'] : $release['album_title'];
+
 				return array(
-					'title'       => ( $has_track && $release['track_title'] )
-						? sprintf( '"%s" from %s', $release['track_title'], $release['album_title'] )
-						: $release['album_title'],
-					'description' => $release['artist']
-						? sprintf( __( 'by %s', 'v4v-musiclink-pro' ), $release['artist'] )
-						: get_bloginfo( 'name' ),
+					// A track's title stands alone: the album moves into the
+					// description, so the two never repeat each other.
+					'title'       => $name,
+					'description' => $this->preview_description( $release, $is_track_page ),
 					'image'       => $release['art_url'],
+					'image_alt'   => $release['art_url']
+						? sprintf(
+							/* translators: %s: album title */
+							__( 'Cover art for %s', 'v4v-musiclink-pro' ),
+							$release['album_title'] ? $release['album_title'] : $name
+						)
+						: '',
 					'type'        => $has_track ? 'music.song' : 'music.album',
 					'site_name'   => get_the_title( $post ),
 				);
@@ -3072,9 +3082,36 @@ JS;
 			'title'       => get_the_title( $post ),
 			'description' => __( 'Powered by MusicIndex.org', 'v4v-musiclink-pro' ),
 			'image'       => $this->site_logo_or_favicon_url(),
+			'image_alt'   => '',
 			'type'        => 'website',
 			'site_name'   => '',
 		);
+	}
+
+	/**
+	 * The social-preview description for a resolved release:
+	 *   album: "{album} by {artist}. Listen with your favorite music player."
+	 *   track: "{track} by {artist}, from {album}. Listen with your favorite music player."
+	 * Pieces the Music Index did not supply are dropped rather than left as
+	 * gaps, so a release with no artist still reads as a sentence.
+	 */
+	private function preview_description( $release, $is_track_page ) {
+		$name   = $is_track_page ? $release['track_title'] : $release['album_title'];
+		$artist = $release['artist'];
+		$album  = $release['album_title'];
+		$cta    = __( 'Listen with your favorite music player.', 'v4v-musiclink-pro' );
+
+		$lead = $artist
+			/* translators: 1: release or track title, 2: artist */
+			? sprintf( __( '%1$s by %2$s', 'v4v-musiclink-pro' ), $name, $artist )
+			: $name;
+
+		if ( $is_track_page && $album ) {
+			/* translators: 1: "track by artist" text, 2: album title */
+			$lead = sprintf( __( '%1$s, from %2$s', 'v4v-musiclink-pro' ), $lead, $album );
+		}
+
+		return $lead . '. ' . $cta;
 	}
 
 	/**
@@ -3094,10 +3131,10 @@ JS;
 		$fields      = $this->compute_preview_fields( $post );
 		$current_url = $this->musiclink_canonical_url();
 
-		$this->render_meta_tags( $fields['title'], $fields['description'], $fields['image'], $fields['type'], $current_url, $fields['site_name'] );
+		$this->render_meta_tags( $fields['title'], $fields['description'], $fields['image'], $fields['type'], $current_url, $fields['site_name'], $fields['image_alt'] );
 	}
 
-	private function render_meta_tags( $title, $description, $image, $type, $url, $site_name ) {
+	private function render_meta_tags( $title, $description, $image, $type, $url, $site_name, $image_alt = '' ) {
 		?>
 		<meta property="og:title" content="<?php echo esc_attr( $title ); ?>" />
 		<meta property="og:description" content="<?php echo esc_attr( $description ); ?>" />
@@ -3110,6 +3147,10 @@ JS;
 			<meta property="og:image" content="<?php echo esc_url( $image ); ?>" />
 			<meta name="twitter:card" content="summary_large_image" />
 			<meta name="twitter:image" content="<?php echo esc_url( $image ); ?>" />
+			<?php if ( $image_alt ) : ?>
+				<meta property="og:image:alt" content="<?php echo esc_attr( $image_alt ); ?>" />
+				<meta name="twitter:image:alt" content="<?php echo esc_attr( $image_alt ); ?>" />
+			<?php endif; ?>
 		<?php else : ?>
 			<meta name="twitter:card" content="summary" />
 		<?php endif; ?>
