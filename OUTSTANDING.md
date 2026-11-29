@@ -375,6 +375,79 @@ README usage sections for both versions gain the attribute.
 
 ---
 
+## O30. Short-code share links and better social previews (Pro only)
+
+**Status: Planned** (user picked 2026-11-29; phase 1 below is the first slice -
+implement the rest only on request).
+
+**What:** replace `?album=`/`?track=` share URLs with short links shaped like
+`/musiclink/k3x9q2/`, and make the link previews good. Pro only - the
+standard plugin stays shortcode-only on purpose.
+
+**Findings that led here (2026-11-29, microlink.io sharing debugger on
+`/musiclink/?album=204099cf-...`):** Pro's per-album tags already work -
+title, `og:url`/canonical with the query string, author and publisher all
+came through (an earlier "canonical collapses to /musiclink/" suspicion was
+the fetch tool dropping the query). The real defects are: (a) `og:image` is
+`.../government_approved_ep/cover-150.jpg`, a 150 px file - below the
+Facebook/X minimums and soft when enlarged; (b) the description was only
+`by <artist>` (14 chars, tool recommends ~90-155); (c) no `og:image:width`/
+`height`/`alt`. The tool's "missing published date" error is a false
+positive for a link page (`og:type` is `website`/`music.*`, not an article)
+- do not add `article:published_time`, and never use "now" as a date.
+
+**Decided wording (user, 2026-11-29):**
+- Album: `{album} by {artist}. Listen with your favorite music player.`
+- Track: `{track} by {artist}, from {album}. Listen with your favorite music player.`
+- Track `og:title` is the track title alone (the album moves into the
+  description), matching the approved mock-up.
+
+**Decided design (Pro):**
+- Short codes: 6 chars, lowercase letters/digits without look-alikes
+  (no `0 o 1 l`), `/musiclink/{code}/`. New `_pro` table: code, album guid,
+  optional track guid, created, last hit, hit count; unique key on
+  (album, track) so a release always gets the same code. Created by a
+  load-time schema-version check (direct-overwrite deploys never fire
+  activation hooks). Rewrite rule flushed once when the schema-version
+  option changes.
+- Unknown code: do **not** 404. Fall back to the normal /musiclink search
+  page with a short notice ("That link wasn't found. Search for the release
+  below."), `noindex`, generic OG tags, canonical never pointing at the
+  dead code.
+- Social tags on a code URL: self-referencing `og:url`/canonical, album or
+  track title, the new description, image with width/height/alt; hook an
+  SEO plugin's filters rather than compete with it.
+- Legacy `?album=` links keep working unchanged.
+- Version: minor bump (e.g. 1.21.0). Never a major bump without approval.
+
+**Preview image:**
+- Phase 1 (first slice): use the cover art alone as `og:image` at the
+  largest real size, with `og:image:width`/`height`/`alt`, plus the new
+  description wording. Blocked on finding a cover larger than 150 px for
+  each release (the current URL comes from Music Index `image_url`).
+- Phase 2 (optional, only after seeing phase 1 on real shares): a composed
+  1200x630 card (cover left full-height, title/artist/album/CTA/short link
+  right) and a square variant, drawn with GD and cached under `uploads/`,
+  keyed by code + content hash, falling back to the raw art on any failure.
+  Single-file plugin cannot bundle a font - would need a one-off TTF
+  download from a fixed host to `uploads/`. Mock-ups approved in design
+  review: wide card (cover | text), no black letterbox bars.
+
+**Open decisions (asked 2026-11-29, unanswered):**
+1. Mint a code on Share-button click (recommended, nonce + per-IP budget,
+   only for guids Music Index resolves) or for every rendered release?
+2. Not-found fallback status: HTTP 200 (recommended) or 404 with the same
+   body?
+3. Phase 2 yes/no, and is a downloaded font acceptable?
+4. Keep old `?album=` links as-is (recommended) or 301 them to the short
+   code once one exists?
+
+**Sites:** `compute_preview_fields()` (title/description/image),
+`render_meta_tags()` and `rewrite_all_meta_in_html()` (the "plugin only" and
+"entire site" emitters - both must change together), `resolve_release_meta()`,
+`musiclink_canonical_url()`, `get_guid_arg()`.
+---
+
 ## Closed decisions (context only - not work items; do not re-open or re-propose)
 
 - **Standard-plugin security review** (2026-10-06): no critical or
