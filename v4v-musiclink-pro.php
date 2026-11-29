@@ -2,7 +2,7 @@
 /**
  * Plugin Name: V4V Music Link Resolver Pro
  * Description: PRO EDITION - isolated copy of V4V Music Link Resolver with entirely separate settings/options/cache/database storage from the standard edition, safe to run alongside it on the same site without conflicts. Uses the [musiclink_pro] shortcode (not [musiclink]). Provides guid-based cross-platform music links (Stablekraft, PodTunes.app, v4vmusic.com, Fountain) based on ?album={guid}&track={guid} in the page URL. With no guid supplied, shows a Music Index search box instead.
- * Version: 1.20.39
+ * Version: 1.20.40
  * Author: Matt Finlay
  *
  * USAGE:
@@ -259,6 +259,17 @@ class V4V_Music_Link_Resolver_Pro {
 	const CARD_RATE_MAX = 12;
 
 	/**
+	 * Short share links (O30): /{page}/k3x9q2/. Codes are 6 characters from
+	 * this alphabet (lowercase letters and digits without the look-alikes
+	 * 0 o 1 l i), minted when a visitor clicks Share - never on a plain page
+	 * view - and kept in their own table so Clear-cache never breaks a link
+	 * that has already been shared.
+	 */
+	const LINK_ALPHABET       = 'abcdefghjkmnpqrstuvwxyz23456789';
+	const LINKS_TABLE_VERSION = 1;
+	const MINT_RATE_MAX       = 20;
+
+	/**
 	 * HTTP status of the most recent mi_api_get() call (0 = transport
 	 * failure or an undecodable body). Lets mi_get_feed()/mi_get_track()
 	 * distinguish a definitive 404 from an unreliable failure when they
@@ -328,6 +339,20 @@ class V4V_Music_Link_Resolver_Pro {
 	 */
 	private $row_memo = array();
 
+	/**
+	 * Set by maybe_resolve_short_link() while serving /{page}/{code}/ for a
+	 * known code: array( 'album', 'track', 'code', 'url' ). get_guid_arg()
+	 * answers from it, so the whole render, the social tags and the canonical
+	 * treat the short link exactly like ?album=&track= on the same page.
+	 */
+	private $active_link = null;
+
+	/** True while serving /{page}/{code}/ for a code that does not exist. */
+	private $link_not_found = false;
+
+	/** Per-request memo of code => row (or false). */
+	private $link_memo = array();
+
 	public function __construct() {
 		add_shortcode( 'musiclink_pro', array( $this, 'render' ) );
 		add_action( 'wp_enqueue_scripts', array( $this, 'enqueue_assets' ) );
@@ -337,6 +362,11 @@ class V4V_Music_Link_Resolver_Pro {
 		add_action( 'wp_ajax_nopriv_v4v_musiclink_pro_log_open', array( $this, 'ajax_log_open' ) );
 		add_action( 'wp_ajax_v4v_musiclink_pro_log_app', array( $this, 'ajax_log_app' ) );
 		add_action( 'wp_ajax_nopriv_v4v_musiclink_pro_log_app', array( $this, 'ajax_log_app' ) );
+		add_action( 'wp_ajax_v4v_musiclink_pro_mint_link', array( $this, 'ajax_mint_link' ) );
+		add_action( 'wp_ajax_nopriv_v4v_musiclink_pro_mint_link', array( $this, 'ajax_mint_link' ) );
+		add_action( 'parse_request', array( $this, 'maybe_resolve_short_link' ) );
+		add_filter( 'redirect_canonical', array( $this, 'keep_short_link_url' ) );
+		add_filter( 'wp_robots', array( $this, 'robots_for_unknown_link' ) );
 		add_action( 'admin_menu', array( $this, 'register_settings_page' ) );
 		add_action( 'admin_init', array( $this, 'register_settings' ) );
 		add_action( 'admin_post_v4v_musiclink_pro_clear_log', array( $this, 'handle_clear_log' ) );
@@ -364,6 +394,7 @@ class V4V_Music_Link_Resolver_Pro {
 
 		$this->maybe_create_log_table();
 		$this->maybe_create_cache_table();
+		$this->maybe_create_links_table();
 	}
 
 	/**
@@ -651,7 +682,7 @@ class V4V_Music_Link_Resolver_Pro {
 	 */
 	public function maybe_buffer_output_for_canonical_fix() {
 		global $post;
-		if ( $post instanceof WP_Post && has_shortcode( $post->post_content, 'musiclink_pro' ) && ! empty( $_GET['album'] ) ) {
+		if ( $post instanceof WP_Post && has_shortcode( $post->post_content, 'musiclink_pro' ) && $this->has_release_request() ) {
 			ob_start( array( $this, 'rewrite_canonical_in_html' ) );
 		}
 	}
@@ -671,8 +702,92 @@ class V4V_Music_Link_Resolver_Pro {
 	 * The single read path for guid query args: unslash, sanitise, guard.
 	 */
 	private function get_guid_arg( $key ) {
+		// A known short link (/{page}/{code}/) stands in for the query args.
+		if ( null !== $this->active_link ) {
+			return ( 'album' === $key || 'track' === $key ) ? $this->active_link[ $key ] : '';
+		}
+
 		$raw = isset( $_GET[ $key ] ) ? wp_unslash( $_GET[ $key ] ) : '';
 		return $this->guard_guid( sanitize_text_field( $raw ) );
+	}
+
+	/**
+	 * True when this request names a release: a known short link or the
+	 * legacy ?album= arg.
+	 */
+	private function has_release_request() {
+		return null !== $this->active_link || ! empty( $_GET['album'] );
+	}
+
+	/**
+	 * Serves /{page}/{code}/ (O30). Runs on parse_request, after WordPress has
+	 * matched the path (to a page that does not exist, so it would 404) and
+	 * before it queries, so no rewrite rule or flush is needed and it works
+	 * under any page slug.
+	 *
+	 * Only a path whose last segment is shaped like a code AND whose parent
+	 * is a published page holding [musiclink_pro] is touched, and a real
+	 * child page with that slug always wins. A known code makes the request
+	 * the parent page with the code's guids; an unknown one makes it the
+	 * parent page too - HTTP 200, the search UI and a "not found" notice,
+	 * noindex - instead of a 404.
+	 */
+	public function maybe_resolve_short_link( $wp ) {
+		if ( is_admin() || ! is_object( $wp ) || empty( $wp->request ) ) {
+			return;
+		}
+
+		$request = trim( (string) $wp->request, '/' );
+		if ( false === strpos( $request, '/' ) ) {
+			return;
+		}
+		$parts = explode( '/', $request );
+		$code  = array_pop( $parts );
+		if ( 1 !== preg_match( '/^[' . self::LINK_ALPHABET . ']{6}$/', $code ) ) {
+			return;
+		}
+
+		$parent = get_page_by_path( implode( '/', $parts ) );
+		if ( ! $parent || 'publish' !== $parent->post_status || ! has_shortcode( $parent->post_content, 'musiclink_pro' ) ) {
+			return;
+		}
+		if ( get_page_by_path( $request ) ) {
+			return;
+		}
+
+		$wp->query_vars = array( 'page_id' => (int) $parent->ID );
+
+		$row = $this->link_get_by_code( $code );
+		if ( ! $row ) {
+			$this->link_not_found = true;
+			return;
+		}
+
+		$this->active_link = array(
+			'album' => $row->album_guid,
+			'track' => $row->track_guid,
+			'code'  => $code,
+			'url'   => trailingslashit( get_permalink( $parent ) ) . $code . '/',
+		);
+		$this->link_count_hit( $code );
+	}
+
+	/**
+	 * WordPress would "correct" /{page}/{code}/ to the bare page URL (the
+	 * query was rewritten to that page), losing the code - leave it alone.
+	 */
+	public function keep_short_link_url( $redirect_url ) {
+		return ( null !== $this->active_link || $this->link_not_found ) ? false : $redirect_url;
+	}
+
+	/** An unknown code's page is a "not found" notice, not content to index. */
+	public function robots_for_unknown_link( $robots ) {
+		if ( $this->link_not_found ) {
+			$robots['noindex'] = true;
+			$robots['follow']  = true;
+			unset( $robots['index'], $robots['max-image-preview'] );
+		}
+		return $robots;
 	}
 
 	/**
@@ -694,6 +809,12 @@ class V4V_Music_Link_Resolver_Pro {
 	 * used to be esc_url'd a second time downstream.
 	 */
 	private function musiclink_canonical_url() {
+		// A short link is its own canonical: og:url, the canonical tag and
+		// the Share button all agree on /{page}/{code}/.
+		if ( null !== $this->active_link ) {
+			return $this->active_link['url'];
+		}
+
 		$album = $this->get_guid_arg( 'album' );
 		$track = $this->get_guid_arg( 'track' );
 
@@ -840,7 +961,7 @@ class V4V_Music_Link_Resolver_Pro {
 	 * whichever preview was cached first instead of its own.
 	 */
 	public function fix_canonical_url( $canonical_url, $post ) {
-		if ( $post instanceof WP_Post && has_shortcode( $post->post_content, 'musiclink_pro' ) && ! empty( $_GET['album'] ) ) {
+		if ( $post instanceof WP_Post && has_shortcode( $post->post_content, 'musiclink_pro' ) && $this->has_release_request() ) {
 			return $this->musiclink_canonical_url();
 		}
 		return $canonical_url;
@@ -1283,6 +1404,156 @@ class V4V_Music_Link_Resolver_Pro {
 
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 		dbDelta( $sql );
+	}
+
+	private function maybe_create_links_table() {
+		if ( self::LINKS_TABLE_VERSION === (int) get_option( 'v4v_musiclink_pro_links_table_version' ) ) {
+			return;
+		}
+
+		global $wpdb;
+		$table_name      = $this->links_table();
+		$charset_collate = $wpdb->get_charset_collate();
+
+		$sql = "CREATE TABLE {$table_name} (
+			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+			code CHAR(6) NOT NULL DEFAULT '',
+			lookup_hash CHAR(40) NOT NULL DEFAULT '',
+			album_guid VARCHAR(256) NOT NULL DEFAULT '',
+			track_guid VARCHAR(256) NOT NULL DEFAULT '',
+			created_at DATETIME NOT NULL,
+			last_hit_at DATETIME NULL,
+			hits BIGINT UNSIGNED NOT NULL DEFAULT 0,
+			PRIMARY KEY  (id),
+			UNIQUE KEY code (code),
+			UNIQUE KEY lookup_hash (lookup_hash)
+		) {$charset_collate};";
+
+		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+		dbDelta( $sql );
+
+		update_option( 'v4v_musiclink_pro_links_table_version', self::LINKS_TABLE_VERSION );
+	}
+
+	private function links_table() {
+		global $wpdb;
+
+		return $wpdb->prefix . 'v4v_musiclink_pro_links';
+	}
+
+	/** The row for a short code, or false. Memoized per request. */
+	private function link_get_by_code( $code ) {
+		global $wpdb;
+
+		if ( array_key_exists( $code, $this->link_memo ) ) {
+			return $this->link_memo[ $code ];
+		}
+
+		$table = $this->links_table();
+		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT album_guid, track_guid FROM {$table} WHERE code = %s", $code ) );
+
+		$this->link_memo[ $code ] = $row ? $row : false;
+		return $this->link_memo[ $code ];
+	}
+
+	private function link_count_hit( $code ) {
+		global $wpdb;
+
+		$table = $this->links_table();
+		$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET hits = hits + 1, last_hit_at = %s WHERE code = %s", current_time( 'mysql' ), $code ) );
+	}
+
+	/**
+	 * The short code for an album/track pair, minting one if the pair has
+	 * none. One code per release, forever: the (album, track) hash is
+	 * unique, so concurrent first shares converge on a single row.
+	 *
+	 * @return string The code, or '' when none could be stored.
+	 */
+	private function link_mint( $album, $track ) {
+		global $wpdb;
+
+		$table = $this->links_table();
+		$hash  = $this->cache_row_hash( $album, $track );
+
+		$existing = $wpdb->get_var( $wpdb->prepare( "SELECT code FROM {$table} WHERE lookup_hash = %s", $hash ) );
+		if ( $existing ) {
+			return (string) $existing;
+		}
+
+		$alphabet = self::LINK_ALPHABET;
+		$max      = strlen( $alphabet ) - 1;
+
+		for ( $attempt = 0; $attempt < 8; $attempt++ ) {
+			$code = '';
+			for ( $i = 0; $i < 6; $i++ ) {
+				$code .= $alphabet[ wp_rand( 0, $max ) ];
+			}
+
+			// INSERT IGNORE: a clash on the code (retry with another) or on
+			// the hash (someone else minted this release first) inserts
+			// nothing instead of erroring.
+			$inserted = $wpdb->query( $wpdb->prepare(
+				"INSERT IGNORE INTO {$table} (code, lookup_hash, album_guid, track_guid, created_at, hits) VALUES (%s, %s, %s, %s, %s, 0)",
+				$code,
+				$hash,
+				$album,
+				$track,
+				current_time( 'mysql' )
+			) );
+			if ( $inserted ) {
+				return $code;
+			}
+
+			$existing = $wpdb->get_var( $wpdb->prepare( "SELECT code FROM {$table} WHERE lookup_hash = %s", $hash ) );
+			if ( $existing ) {
+				return (string) $existing;
+			}
+		}
+
+		return '';
+	}
+
+	/**
+	 * AJAX behind the Share button: returns the short URL for the release on
+	 * screen, minting its code on first use (O30 decision: only on a Share
+	 * click). The guids must resolve to a real release - so the table cannot
+	 * be filled with junk - and the page must be a published page holding
+	 * the shortcode. The client falls back to the long URL on any error.
+	 */
+	public function ajax_mint_link() {
+		check_ajax_referer( 'v4v_musiclink_pro_mint_link', 'nonce' );
+
+		if ( $this->is_rate_limited( 'mint', self::MINT_RATE_MAX, MINUTE_IN_SECONDS ) ) {
+			wp_send_json_error( null, 429 );
+		}
+
+		// Short paths need pretty permalinks (/page/code/); plain ?page_id= sites keep the long URL.
+		if ( '' === (string) get_option( 'permalink_structure' ) ) {
+			wp_send_json_error( null, 400 );
+		}
+
+		$album   = $this->guard_guid( isset( $_POST['album'] ) ? sanitize_text_field( wp_unslash( $_POST['album'] ) ) : '' );
+		$track   = $this->guard_guid( isset( $_POST['track'] ) ? sanitize_text_field( wp_unslash( $_POST['track'] ) ) : '' );
+		$post_id = isset( $_POST['post'] ) ? absint( wp_unslash( $_POST['post'] ) ) : 0;
+		$page    = $post_id ? get_post( $post_id ) : null;
+
+		if ( ! $album || ! $page || 'page' !== $page->post_type || 'publish' !== $page->post_status || ! has_shortcode( $page->post_content, 'musiclink_pro' ) ) {
+			wp_send_json_error( null, 400 );
+		}
+
+		$has_track = ! empty( $track );
+		$release   = $this->resolve_release_meta( $album, $track, $has_track );
+		if ( ! $release['album_title'] && ! $release['track_title'] ) {
+			wp_send_json_error( null, 404 );
+		}
+
+		$code = $this->link_mint( $album, $track );
+		if ( '' === $code ) {
+			wp_send_json_error( null, 500 );
+		}
+
+		wp_send_json_success( array( 'url' => trailingslashit( get_permalink( $page ) ) . $code . '/' ) );
 	}
 
 	private function cache_table() {
@@ -2660,7 +2931,7 @@ class V4V_Music_Link_Resolver_Pro {
 		wp_enqueue_style( 'v4v-musiclink-pro' );
 		wp_add_inline_style( 'v4v-musiclink-pro', $this->inline_css() );
 
-		wp_register_script( 'v4v-musiclink-pro', false, array(), '1.20.39', true );
+		wp_register_script( 'v4v-musiclink-pro', false, array(), '1.20.40', true );
 		wp_enqueue_script( 'v4v-musiclink-pro' );
 		wp_localize_script( 'v4v-musiclink-pro', 'v4vMusicLinkPro', array(
 			'ajaxUrl'   => admin_url( 'admin-ajax.php' ),
@@ -2669,11 +2940,14 @@ class V4V_Music_Link_Resolver_Pro {
 			// search-result opens share it), so a token lifted from the
 			// page can't be replayed against the search endpoint.
 			'logNonce'  => wp_create_nonce( 'v4v_musiclink_pro_log_app' ),
+			// Share button: asks the server for the release's short link.
+			'mintNonce' => wp_create_nonce( 'v4v_musiclink_pro_mint_link' ),
 			'i18n'      => array(
 				'searching'   => __( 'Searching…', 'v4v-musiclink-pro' ),
 				'noResults'   => __( 'No results found.', 'v4v-musiclink-pro' ),
 				'searchError' => __( 'Search failed - please try again.', 'v4v-musiclink-pro' ),
 				'copied'      => __( 'Link copied!', 'v4v-musiclink-pro' ),
+				'copyPrompt'  => __( 'Copy this link:', 'v4v-musiclink-pro' ),
 				'prevPage'    => __( '‹ Previous', 'v4v-musiclink-pro' ),
 				'nextPage'    => __( 'Next ›', 'v4v-musiclink-pro' ),
 				/* translators: 1: current page number. */
@@ -2991,20 +3265,63 @@ class V4V_Music_Link_Resolver_Pro {
 
 			document.querySelectorAll(".v4v-musiclink-pro-share-btn").forEach(function (btn) {
 				btn.addEventListener("click", function () {
-					var url = btn.getAttribute("data-url");
+					var longUrl = btn.getAttribute("data-url");
 					var label = btn.querySelector(".v4v-musiclink-pro-share-label");
 					var restore = label.textContent;
 
-					if (navigator.share) {
-						navigator.share({ url: url }).catch(function () {});
-						return;
-					}
-					if (navigator.clipboard) {
-						navigator.clipboard.writeText(url).then(function () {
+					function copy(url) {
+						var done = function () {
 							label.textContent = v4vMusicLinkPro.i18n.copied;
 							setTimeout(function () { label.textContent = restore; }, 2000);
-						});
+						};
+						if (navigator.clipboard && navigator.clipboard.writeText) {
+							navigator.clipboard.writeText(url).then(done).catch(function () {
+								window.prompt(v4vMusicLinkPro.i18n.copyPrompt, url);
+							});
+						} else {
+							window.prompt(v4vMusicLinkPro.i18n.copyPrompt, url);
+						}
 					}
+
+					function finish(url) {
+						if (navigator.share) {
+							navigator.share({ url: url }).catch(function (err) {
+								// A dismissed share sheet is not an error; anything else
+								// (e.g. the browser dropping the click's permission while
+								// the short link was fetched) falls back to copying.
+								if (!err || "AbortError" !== err.name) { copy(url); }
+							});
+							return;
+						}
+						copy(url);
+					}
+
+					// Short link already fetched for this button: share at once.
+					var cached = btn.getAttribute("data-short");
+					if (cached) { finish(cached); return; }
+
+					var box = btn.closest(".v4v-musiclink-pro");
+					var post = btn.getAttribute("data-post");
+					if (!box || !post || "0" === post || !v4vMusicLinkPro.mintNonce) { finish(longUrl); return; }
+
+					var body = new FormData();
+					body.append("action", "v4v_musiclink_pro_mint_link");
+					body.append("nonce", v4vMusicLinkPro.mintNonce);
+					body.append("album", box.getAttribute("data-album") || "");
+					body.append("track", box.getAttribute("data-track") || "");
+					body.append("post", post);
+
+					fetch(v4vMusicLinkPro.ajaxUrl, { method: "POST", body: body, credentials: "same-origin" })
+						.then(function (r) { return r.json(); })
+						.then(function (j) {
+							if (j && j.success && j.data && j.data.url) {
+								btn.setAttribute("data-short", j.data.url);
+								finish(j.data.url);
+							} else {
+								finish(longUrl);
+							}
+						})
+						.catch(function () { finish(longUrl); });
 				});
 			});
 
@@ -3494,7 +3811,9 @@ JS;
 		$show_header = $this->resolve_show_header( $atts['header'] );
 
 		if ( empty( $album ) ) {
-			return $this->render_search_ui();
+			return $this->render_search_ui(
+				$this->link_not_found ? __( "That link wasn't found. Search for the release below.", 'v4v-musiclink-pro' ) : ''
+			);
 		}
 
 		$has_track = ! empty( $track );
@@ -5542,7 +5861,7 @@ JS;
 			<?php endif; ?>
 
 			<p class="v4v-musiclink-pro-share">
-				<button type="button" class="v4v-musiclink-pro-share-btn" data-url="<?php echo esc_url( $current_url ); ?>">
+				<button type="button" class="v4v-musiclink-pro-share-btn" data-url="<?php echo esc_url( $current_url ); ?>" data-post="<?php echo esc_attr( (string) (int) get_the_ID() ); ?>">
 					<span aria-hidden="true">🔗</span>
 					<span class="v4v-musiclink-pro-share-label"><?php esc_html_e( 'Share', 'v4v-musiclink-pro' ); ?></span>
 				</button>

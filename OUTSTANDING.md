@@ -386,8 +386,10 @@ turn it off. Not yet seen on a live link preview - check a real share. Font
 choice changed from the recommended Noto Sans to Inter: the cloud session
 could not reach the Noto download, and Inter was available to subset and
 embed with its licence text (no runtime download). Both cover Latin only, so
-non-Latin titles fall back to the plain cover. Remaining O30 work: short
-codes and the share button.
+non-Latin titles fall back to the plain cover. Short codes and the
+Share button: implemented as Pro 1.20.40 (not yet seen live - check a Share click,
+a short URL, an unknown code and an old ?album= link). O30 can be removed
+once 1.20.38-1.20.40 are released and confirmed.
 
 **Phase 1 progress (2026-11-29):** description wording, track title and
 `og:image:alt`/`twitter:image:alt` are released as Pro 1.20.38
