@@ -3,6 +3,22 @@
 All notable changes to the V4V Music Link Resolver Pro plugin are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com/); versions follow [Semantic Versioning](https://semver.org/). The standard plugin lives in the sibling repository `ghmattf/v4v-musiclink`.
 
+## Resolver Pro (v4v-musiclink-pro) — [1.20.40] - 2026-11-29
+
+### Added
+
+- **Short share links** (O30). The Share button now gives `/{page}/k3x9q2/` instead of `?album=&track=`. A code is 6 characters from `abcdefghjkmnpqrstuvwxyz23456789` (no 0, o, 1, l, i), is created the first time someone clicks Share for a release (never on a plain page view) and is the same code for that release from then on. Codes live in a new `{prefix}v4v_musiclink_pro_links` table (unique code, unique album|track hash, hit count, last hit) created by a load-time version check, so Clear-cache never breaks a link that has already been shared.
+- The short URL is served from `parse_request` - no rewrite rule and no permalink flush, so it works under whatever slug the page has. It only applies when the parent path is a published page holding `[musiclink_pro]` and the last segment is code-shaped; a real child page with that slug always wins. The short URL is its own canonical and `og:url` (and carries the composed preview card), and `redirect_canonical` is told to leave it alone.
+- **Unknown code:** the parent page loads with the search UI and "That link wasn't found. Search for the release below." - HTTP 200, `noindex` - instead of a 404.
+- The Share button asks `admin-ajax` for the short URL (nonce, 20 per minute per IP, the guids must resolve to a real release, pretty permalinks and a published page with the shortcode required). On any failure it falls back to the long URL exactly as before. After the first click the button remembers the short link; sharing falls back to copy, then a copy prompt, when the browser has dropped the click's permission during the fetch (first click on some iOS/Safari versions).
+
+### Notes
+
+- Legacy `?album=`/`?track=` links are unchanged and keep working; search results still link that way.
+- Views of a short link bump its hit count and last-hit time; they are still not logged as "opens", like other shared links.
+- Short links need pretty permalinks. On a plain `?page_id=` site the Share button keeps the long URL.
+- Released from a cloud session: lint passes and minting, uniqueness, routing, the unknown-code fallback, robots and the AJAX guards were exercised with a fake database and stubbed WordPress, but the AJAX success path, real MySQL (`dbDelta`, `INSERT IGNORE`) and WordPress's own request handling were not, and the local `tests/` harnesses were not run. Check a Share click and a short URL on the live site.
+
 ## Resolver Pro (v4v-musiclink-pro) — [1.20.39] - 2026-11-29
 
 ### Added
