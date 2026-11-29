@@ -442,14 +442,21 @@ positive for a link page (`og:type` is `website`/`music.*`, not an article)
   download from a fixed host to `uploads/`. Mock-ups approved in design
   review: wide card (cover | text), no black letterbox bars.
 
-**Open decisions (asked 2026-11-29, unanswered):**
-1. Mint a code on Share-button click (recommended, nonce + per-IP budget,
-   only for guids Music Index resolves) or for every rendered release?
-2. Not-found fallback status: HTTP 200 (recommended) or 404 with the same
-   body?
-3. Phase 2 yes/no, and is a downloaded font acceptable?
-4. Keep old `?album=` links as-is (recommended) or 301 them to the short
-   code once one exists?
+**Decided (user, 2026-11-29):**
+1. Mint a short code on Share-button click (nonce + per-IP budget, only
+   for guids Music Index resolves) - not for every rendered release.
+2. Unknown code falls back to the search page with HTTP 200.
+3. Phase 2 font: none uploaded yet. Recommendation put to the user: Noto
+   Sans (SIL OFL 1.1) for its wide script coverage (titles may be
+   non-Latin); Inter is the nicer Latin-only alternative. Phase 2 itself
+   still undecided - judge after phase 1 on real shares. Check the host's
+   GD has FreeType (`imagettftext`) before relying on it.
+4. Keep legacy `?album=` links working as-is (no 301).
+5. Cover size: every RSS feed carries its own cover URL and larger covers
+   may not exist, so the plugin cannot assume a bigger file. The 150 px
+   cover is the feed's declared artwork; the lasting fix is larger covers
+   in the feeds themselves. Phase 1 therefore keeps using the feed/MI
+   image and adds no width/height tags.
 
 **Sites:** `compute_preview_fields()` (title/description/image),
 `render_meta_tags()` and `rewrite_all_meta_in_html()` (the "plugin only" and
