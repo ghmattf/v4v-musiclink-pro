@@ -380,6 +380,15 @@ README usage sections for both versions gain the attribute.
 **Status: Planned** (user picked 2026-11-29; phase 1 below is the first slice -
 implement the rest only on request).
 
+**Phase 1 progress (2026-11-29):** description wording, track title and
+`og:image:alt`/`twitter:image:alt` are implemented on branch
+`preview-phase1` (PR open, not yet released - the local `tests/` harnesses
+were not run from the cloud session). **Still open:** the larger cover
+image - nothing in the plugin knows where a bigger file lives, so
+`og:image` still carries the Music Index `image_url` (150 px for the
+Government Approved EP). `og:image:width`/`height` deliberately not added
+until the real size is known (a wrong size is worse than none).
+
 **What:** replace `?album=`/`?track=` share URLs with short links shaped like
 `/musiclink/k3x9q2/`, and make the link previews good. Pro only - the
 standard plugin stays shortcode-only on purpose.
