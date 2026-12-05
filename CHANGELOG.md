@@ -3,6 +3,18 @@
 All notable changes to the V4V Music Link Resolver Pro plugin are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com/); versions follow [Semantic Versioning](https://semver.org/). The standard plugin lives in the sibling repository `ghmattf/v4v-musiclink`.
 
+## Resolver Pro (v4v-musiclink-pro) — [1.20.41] - 2026-12-05
+
+### Added
+
+- **"Show details" toggle with the release description.** A second button now sits at the right-hand edge of the Share row, directly under the cover art. When the release has a description, clicking it expands a panel (rendered above the "Listen to this album/track:" heading) holding that description, and the button label flips to "Hide details". The panel ships hidden, wired with `aria-expanded` / `aria-controls`, and both labels are localized (`data-show` / `data-hide`). With no description there is no button and no panel at all.
+- The description itself: the `description` field returned by the Music Index feed and track endpoints is now fetched, stored on the cache row (new `description TEXT` column; `CACHE_TABLE_VERSION` 1 → 2) and served to the card. Output runs through `wp_kses_post( wpautop( ... ) )`, since RSS descriptions are sometimes markup.
+- **One-time description backfill.** Rows written before the column existed are pulled once in the background on the next view (`v4v_musiclink_pro_desc_backfill_before` records the schema-change instant, stamped before the `dbDelta` run), then `mi_updated_at` moves past it — so a release that genuinely has no description is never re-pulled and no retry loop can start.
+
+### Fixed
+
+- Local regression harnesses (gitignored tooling) caught up with 1.20.40: every harness now pins `v4v_musiclink_pro_links_table_version` (the constructor no longer reaches a non-existent `upgrade.php`), stubs `get_the_ID()` for the Share button, `tests/e2e/gen_page.php` requires the plugin from the repo root again, and the stale `canonical_guid_test` C9 title expectation (still pre-O30 phase 1) now matches the shipped `<title>`.
+
 ## Resolver Pro (v4v-musiclink-pro) — [1.20.40] - 2026-11-29
 
 ### Added
