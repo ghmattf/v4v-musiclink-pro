@@ -2,7 +2,7 @@
 /**
  * Plugin Name: V4V Music Link Resolver Pro
  * Description: PRO EDITION - isolated copy of V4V Music Link Resolver with entirely separate settings/options/cache/database storage from the standard edition, safe to run alongside it on the same site without conflicts. Uses the [musiclink_pro] shortcode (not [musiclink]). Provides guid-based cross-platform music links (Stablekraft, PodTunes.app, v4vmusic.com, Fountain) based on ?album={guid}&track={guid} in the page URL. With no guid supplied, shows a Music Index search box instead.
- * Version: 1.20.40
+ * Version: 1.20.41
  * Author: Matt Finlay
  *
  * USAGE:
@@ -196,8 +196,26 @@ class V4V_Music_Link_Resolver_Pro {
 	 *     fountain_updated_at), keyed on lookup_hash. Supersedes the old
 	 *     stored-links table (whose migration code has been removed - no
 	 *     installation left could need it).
+	 * 2 = adds the release description (description TEXT), shown behind the
+	 *     "Show details" toggle on the card. Rows written under 1 have no
+	 *     value for it, so the bump also arms a one-time backfill - see
+	 *     DESC_BACKFILL_OPTION.
 	 */
-	const CACHE_TABLE_VERSION = 1;
+	const CACHE_TABLE_VERSION = 2;
+
+	/**
+	 * The instant the cache table schema last changed (site-local 'Y-m-d
+	 * H:i:s'), recorded by maybe_create_cache_table() on every version
+	 * bump - for now, when the description column was added. Rows stamped
+	 * before it were written under the older schema and therefore carry no
+	 * description, so row_mi_is_fresh() treats "empty description and
+	 * stamped before this instant" as stale once - one background pull
+	 * backfills it and re-stamps mi_updated_at past the instant, after
+	 * which the row is fresh again even when the release genuinely has no
+	 * description (no retry loop, no extra upstream traffic). Missing
+	 * entirely (fresh install, or a test stub) means no backfill to do.
+	 */
+	const DESC_BACKFILL_OPTION = 'v4v_musiclink_pro_desc_backfill_before';
 
 	/**
 	 * The link column each app stores its resolved URL in, keyed by app
@@ -1376,9 +1394,16 @@ class V4V_Music_Link_Resolver_Pro {
 			return;
 		}
 
+		// Recorded BEFORE the schema runs: everything stamped at or after
+		// this instant was written with the description column available,
+		// so the backfill window (see DESC_BACKFILL_OPTION) never has to
+		// look at it twice.
+		$backfill_before = current_time( 'mysql' );
+
 		self::create_cache_table();
 
 		update_option( 'v4v_musiclink_pro_cache_table_version', self::CACHE_TABLE_VERSION );
+		update_option( self::DESC_BACKFILL_OPTION, $backfill_before );
 	}
 
 	private static function create_cache_table() {
@@ -1395,6 +1420,7 @@ class V4V_Music_Link_Resolver_Pro {
 			track_title VARCHAR(255) NOT NULL DEFAULT '',
 			artist VARCHAR(255) NOT NULL DEFAULT '',
 			image_url TEXT NOT NULL,
+			description TEXT NOT NULL,
 			fountain_url TEXT NOT NULL,
 			mi_updated_at DATETIME NULL,
 			fountain_updated_at DATETIME NOT NULL,
@@ -2931,7 +2957,7 @@ class V4V_Music_Link_Resolver_Pro {
 		wp_enqueue_style( 'v4v-musiclink-pro' );
 		wp_add_inline_style( 'v4v-musiclink-pro', $this->inline_css() );
 
-		wp_register_script( 'v4v-musiclink-pro', false, array(), '1.20.40', true );
+		wp_register_script( 'v4v-musiclink-pro', false, array(), '1.20.41', true );
 		wp_enqueue_script( 'v4v-musiclink-pro' );
 		wp_localize_script( 'v4v-musiclink-pro', 'v4vMusicLinkPro', array(
 			'ajaxUrl'   => admin_url( 'admin-ajax.php' ),
@@ -2970,13 +2996,33 @@ class V4V_Music_Link_Resolver_Pro {
 				width: 200px; height: 200px; object-fit: cover; border-radius: 8px;
 				flex: 0 0 200px; order: 2;
 			}
-			.v4v-musiclink-pro-share { margin: 0 0 1.1em; }
-			.v4v-musiclink-pro-share-btn {
+			.v4v-musiclink-pro-share {
+				display: flex; flex-wrap: wrap; align-items: center;
+				gap: 0.5em; margin: 0 0 1.1em;
+			}
+			.v4v-musiclink-pro-share-btn,
+			.v4v-musiclink-pro-details-btn {
 				display: inline-flex; align-items: center; gap: 0.4em;
 				padding: 0.5em 0.9em; border: 1px solid #ddd; border-radius: 6px;
 				background: #fafafa; cursor: pointer; font-size: 0.95em;
 			}
-			.v4v-musiclink-pro-share-btn:hover { background-color: #f0f0f0; }
+			.v4v-musiclink-pro-share-btn:hover,
+			.v4v-musiclink-pro-details-btn:hover { background-color: #f0f0f0; }
+			/* The toggle sits at the right edge of the card, directly
+			   under the artwork (the right-hand element of the header
+			   row); Share stays where it was, on the left. */
+			.v4v-musiclink-pro-details-btn { margin-left: auto; }
+			/* Pulled up under the bottom margin of the Share row, so the
+			   two sit close together and the heading below keeps its
+			   spacing whether or not a description is showing. */
+			.v4v-musiclink-pro-details {
+				margin: -0.7em 0 1.1em; padding: 0.75em 0.9em;
+				background: #fafafa; border: 1px solid #eee; border-radius: 6px;
+				font-size: 0.95em; line-height: 1.55;
+			}
+			.v4v-musiclink-pro-details[hidden] { display: none; }
+			.v4v-musiclink-pro-details p { margin: 0 0 0.6em; }
+			.v4v-musiclink-pro-details p:last-child { margin-bottom: 0; }
 			.v4v-musiclink-pro-heading { font-weight: 600; margin-bottom: 0.75em; }
 			.v4v-musiclink-pro-list { list-style: none; margin: 0; padding: 0; }
 			.v4v-musiclink-pro-item { margin-bottom: 0.5em; }
@@ -3322,6 +3368,25 @@ class V4V_Music_Link_Resolver_Pro {
 							}
 						})
 						.catch(function () { finish(longUrl); });
+				});
+			});
+
+			// Details toggle: shows/hides the release description panel
+			// that sits above the app list, and flips its own label
+			// (Show details <-> Hide details) to match. The panel is
+			// rendered hidden; aria-expanded tracks the state for
+			// screen readers.
+			document.querySelectorAll(".v4v-musiclink-pro-details-btn").forEach(function (btn) {
+				btn.addEventListener("click", function () {
+					var panel = document.getElementById(btn.getAttribute("aria-controls"));
+					if (!panel) { return; }
+
+					var open = !panel.hasAttribute("hidden");
+					if (open) { panel.setAttribute("hidden", ""); } else { panel.removeAttribute("hidden"); }
+					btn.setAttribute("aria-expanded", open ? "false" : "true");
+
+					var label = btn.querySelector(".v4v-musiclink-pro-details-label");
+					if (label) { label.textContent = open ? btn.getAttribute("data-show") : btn.getAttribute("data-hide"); }
 				});
 			});
 
@@ -3767,11 +3832,18 @@ JS;
 		$track_data = $has_track ? $this->mi_get_track( $album, $track ) : null;
 		$feed_data  = ( ! $has_track || empty( $track_data ) ) ? $this->mi_get_feed( $album ) : null;
 
+		$source      = ( $has_track && $track_data ) ? $track_data : $feed_data;
+		$description = ( $source && isset( $source['description'] ) ) ? $source['description'] : '';
+
 		return array(
 			'album_title' => $has_track && $track_data ? $track_data['album_title'] : ( $feed_data ? $feed_data['title'] : '' ),
 			'track_title' => $has_track && $track_data ? $track_data['title'] : '',
 			'artist'      => $has_track && $track_data ? $track_data['artist'] : ( $feed_data ? $feed_data['artist'] : '' ),
 			'art_url'     => $has_track && $track_data ? $track_data['image'] : ( $feed_data ? $feed_data['image'] : '' ),
+			// The release's own description - what the card's details
+			// toggle expands. Track-level first: Music Index returns the
+			// track's description for a track page.
+			'description' => $description,
 			'track_data'  => $track_data,
 			'feed_data'   => $feed_data,
 		);
@@ -3823,6 +3895,7 @@ JS;
 		$track_title = $release['track_title'];
 		$artist      = $release['artist'];
 		$art_url     = $release['art_url'];
+		$description = $release['description'];
 		$track_data  = $release['track_data'];
 		$feed_data   = $release['feed_data'];
 
@@ -3992,7 +4065,7 @@ JS;
 		// the links happen to be assembled in above.
 		$links = $this->sort_links_by_app_order( $links );
 
-		return $this->render_html( $links, $has_track, $album_title, $track_title, $artist, $art_url, $show_header, $album, $track );
+		return $this->render_html( $links, $has_track, $album_title, $track_title, $artist, $art_url, $show_header, $album, $track, $description );
 	}
 
 	/**
@@ -5424,9 +5497,12 @@ JS;
 		}
 
 		return array(
-			'title'  => $row->album_title,
-			'artist' => $row->artist,
-			'image'  => $row->image_url,
+			'title'       => $row->album_title,
+			'artist'      => $row->artist,
+			'image'       => $row->image_url,
+			// Missing on a row written before the column existed (the
+			// backfill fills it in on the next view) - never fatal.
+			'description' => isset( $row->description ) ? (string) $row->description : '',
 		);
 	}
 
@@ -5451,6 +5527,7 @@ JS;
 			'album_title' => $row->album_title,
 			'artist'      => $row->artist,
 			'image'       => $row->image_url,
+			'description' => isset( $row->description ) ? (string) $row->description : '',
 		);
 	}
 
@@ -5510,9 +5587,13 @@ JS;
 		}
 
 		return array(
-			'title'  => $body['data']['title'],
-			'artist' => isset( $body['data']['release_artist'] ) ? $body['data']['release_artist'] : '',
-			'image'  => isset( $body['data']['image_url'] ) ? $body['data']['image_url'] : '',
+			'title'       => $body['data']['title'],
+			'artist'      => isset( $body['data']['release_artist'] ) ? $body['data']['release_artist'] : '',
+			'image'       => isset( $body['data']['image_url'] ) ? $body['data']['image_url'] : '',
+			// The release's own blurb (RSS description). Plain text more
+			// often than not, but sometimes markup - never printed raw,
+			// see render_html().
+			'description' => isset( $body['data']['description'] ) ? $body['data']['description'] : '',
 		);
 	}
 
@@ -5545,6 +5626,7 @@ JS;
 			'album_title' => isset( $data['feed_title'] ) ? $data['feed_title'] : '',
 			'artist'      => ! empty( $data['track_artist'] ) ? $data['track_artist'] : ( isset( $data['release_artist'] ) ? $data['release_artist'] : '' ),
 			'image'       => isset( $data['image_url'] ) ? $data['image_url'] : '',
+			'description' => isset( $data['description'] ) ? $data['description'] : '',
 		);
 	}
 
@@ -5572,13 +5654,14 @@ JS;
 		$wpdb->query(
 			$wpdb->prepare(
 				"INSERT INTO {$table}
-					(lookup_hash, album_guid, track_guid, album_title, track_title, artist, image_url, fountain_url, fountain_updated_at, mi_updated_at)
-				VALUES (%s, %s, %s, %s, %s, %s, %s, '', %s, %s)
+					(lookup_hash, album_guid, track_guid, album_title, track_title, artist, image_url, description, fountain_url, fountain_updated_at, mi_updated_at)
+				VALUES (%s, %s, %s, %s, %s, %s, %s, %s, '', %s, %s)
 				ON DUPLICATE KEY UPDATE
 					album_title = VALUES(album_title),
 					track_title = VALUES(track_title),
 					artist = VALUES(artist),
 					image_url = VALUES(image_url),
+					description = VALUES(description),
 					mi_updated_at = VALUES(mi_updated_at)",
 				$hash,
 				$album,
@@ -5587,6 +5670,7 @@ JS;
 				$track_title,
 				isset( $result['artist'] ) ? $result['artist'] : '',
 				isset( $result['image'] ) ? $result['image'] : '',
+				isset( $result['description'] ) ? $result['description'] : '',
 				current_time( 'mysql' ),
 				current_time( 'mysql' )
 			)
@@ -5630,7 +5714,8 @@ JS;
 	 * 'Y-m-d H:i:s' strings: mi_updated_at is stamped with
 	 * current_time('mysql'), and the cutoff is "now - interval" in GMT
 	 * converted the same way, so no timezone conversion can skew the
-	 * window.
+	 * window. A freshly-stamped row may still come back false exactly once
+	 * when it predates the description column - see DESC_BACKFILL_OPTION.
 	 */
 	private function row_mi_is_fresh( $row ) {
 		if ( empty( $row->mi_updated_at ) ) {
@@ -5639,7 +5724,23 @@ JS;
 
 		$cutoff = get_date_from_gmt( gmdate( 'Y-m-d H:i:s', time() - $this->mi_refresh_interval() ) );
 
-		return (string) $row->mi_updated_at >= $cutoff;
+		if ( (string) $row->mi_updated_at < $cutoff ) {
+			return false;
+		}
+
+		// One-time description backfill: a row that predates the column
+		// was refreshed within the interval yet has nothing to show
+		// behind the details toggle. Pull it once - the refresh re-stamps
+		// mi_updated_at past DESC_BACKFILL_OPTION, so a release that
+		// simply has no description is never pulled for this again.
+		$backfill_before = get_option( self::DESC_BACKFILL_OPTION );
+		$description     = isset( $row->description ) ? (string) $row->description : '';
+
+		if ( $backfill_before && '' === $description ) {
+			return (string) $row->mi_updated_at >= (string) $backfill_before;
+		}
+
+		return true;
 	}
 
 	/**
@@ -5825,7 +5926,7 @@ JS;
 		return $body;
 	}
 
-	private function render_html( $links, $has_track, $album_title, $track_title, $artist, $art_url, $show_header = true, $album_guid = '', $track_guid = '' ) {
+	private function render_html( $links, $has_track, $album_title, $track_title, $artist, $art_url, $show_header = true, $album_guid = '', $track_guid = '', $description = '' ) {
 		$heading = $has_track
 			? __( 'Listen to this track:', 'v4v-musiclink-pro' )
 			: __( 'Listen to this album:', 'v4v-musiclink-pro' );
@@ -5860,12 +5961,38 @@ JS;
 				</div>
 			<?php endif; ?>
 
+			<?php
+			// The release's own description, hidden behind the toggle
+			// button that sits beside Share. No description means no
+			// button and no panel - there would be nothing to reveal.
+			$details_text = trim( (string) $description );
+			$has_details  = '' !== $details_text;
+			$details_id   = 'v4v-musiclink-pro-details-' . substr( md5( $album_guid . '|' . $track_guid ), 0, 8 );
+			?>
 			<p class="v4v-musiclink-pro-share">
 				<button type="button" class="v4v-musiclink-pro-share-btn" data-url="<?php echo esc_url( $current_url ); ?>" data-post="<?php echo esc_attr( (string) (int) get_the_ID() ); ?>">
 					<span aria-hidden="true">🔗</span>
 					<span class="v4v-musiclink-pro-share-label"><?php esc_html_e( 'Share', 'v4v-musiclink-pro' ); ?></span>
 				</button>
+				<?php if ( $has_details ) : ?>
+					<button
+						type="button"
+						class="v4v-musiclink-pro-details-btn"
+						aria-expanded="false"
+						aria-controls="<?php echo esc_attr( $details_id ); ?>"
+						data-show="<?php esc_attr_e( 'Show details', 'v4v-musiclink-pro' ); ?>"
+						data-hide="<?php esc_attr_e( 'Hide details', 'v4v-musiclink-pro' ); ?>"
+					>
+						<span class="v4v-musiclink-pro-details-label"><?php esc_html_e( 'Show details', 'v4v-musiclink-pro' ); ?></span>
+					</button>
+				<?php endif; ?>
 			</p>
+
+			<?php if ( $has_details ) : ?>
+				<div class="v4v-musiclink-pro-details" id="<?php echo esc_attr( $details_id ); ?>" hidden>
+					<?php echo wp_kses_post( wpautop( $details_text ) ); ?>
+				</div>
+			<?php endif; ?>
 
 			<p class="v4v-musiclink-pro-heading"><?php echo esc_html( $heading ); ?></p>
 			<?php if ( empty( $links ) ) : ?>
