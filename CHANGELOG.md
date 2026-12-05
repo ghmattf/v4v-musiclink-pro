@@ -3,6 +3,12 @@
 All notable changes to the V4V Music Link Resolver Pro plugin are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com/); versions follow [Semantic Versioning](https://semver.org/). The standard plugin lives in the sibling repository `ghmattf/v4v-musiclink`.
 
+## Resolver Pro (v4v-musiclink-pro) — [1.20.42] - 2026-12-05
+
+### Added
+
+- **Disclosure caret on the "Show details" button.** A `▾` arrow now follows the button text, sitting in the same icon slot Share uses for its link glyph (same gap, `0.8em`, muted grey so it reads as a caret rather than an emoji). Clicking flips it to `▴` alongside the label swap to "Hide details". The caret is `aria-hidden`, since the label already says which way it points.
+
 ## Resolver Pro (v4v-musiclink-pro) — [1.20.41] - 2026-12-05
 
 ### Added
