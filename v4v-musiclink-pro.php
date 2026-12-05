@@ -2,7 +2,7 @@
 /**
  * Plugin Name: V4V Music Link Resolver Pro
  * Description: PRO EDITION - isolated copy of V4V Music Link Resolver with entirely separate settings/options/cache/database storage from the standard edition, safe to run alongside it on the same site without conflicts. Uses the [musiclink_pro] shortcode (not [musiclink]). Provides guid-based cross-platform music links (Stablekraft, PodTunes.app, v4vmusic.com, Fountain) based on ?album={guid}&track={guid} in the page URL. With no guid supplied, shows a Music Index search box instead.
- * Version: 1.20.41
+ * Version: 1.20.42
  * Author: Matt Finlay
  *
  * USAGE:
@@ -2957,7 +2957,7 @@ class V4V_Music_Link_Resolver_Pro {
 		wp_enqueue_style( 'v4v-musiclink-pro' );
 		wp_add_inline_style( 'v4v-musiclink-pro', $this->inline_css() );
 
-		wp_register_script( 'v4v-musiclink-pro', false, array(), '1.20.41', true );
+		wp_register_script( 'v4v-musiclink-pro', false, array(), '1.20.42', true );
 		wp_enqueue_script( 'v4v-musiclink-pro' );
 		wp_localize_script( 'v4v-musiclink-pro', 'v4vMusicLinkPro', array(
 			'ajaxUrl'   => admin_url( 'admin-ajax.php' ),
@@ -3008,6 +3008,12 @@ class V4V_Music_Link_Resolver_Pro {
 			}
 			.v4v-musiclink-pro-share-btn:hover,
 			.v4v-musiclink-pro-details-btn:hover { background-color: #f0f0f0; }
+			/* The arrow sits in the icon slot the Share button uses for
+			   its link glyph: same gap, sized down a touch and muted, so
+			   it reads as a disclosure caret rather than an emoji. */
+			.v4v-musiclink-pro-details-arrow {
+				font-size: 0.8em; line-height: 1; color: #666;
+			}
 			/* The toggle sits at the right edge of the card, directly
 			   under the artwork (the right-hand element of the header
 			   row); Share stays where it was, on the left. */
@@ -3373,9 +3379,9 @@ class V4V_Music_Link_Resolver_Pro {
 
 			// Details toggle: shows/hides the release description panel
 			// that sits above the app list, and flips its own label
-			// (Show details <-> Hide details) to match. The panel is
-			// rendered hidden; aria-expanded tracks the state for
-			// screen readers.
+			// (Show details <-> Hide details) and caret (down <-> up)
+			// to match. The panel is rendered hidden; aria-expanded
+			// tracks the state for screen readers.
 			document.querySelectorAll(".v4v-musiclink-pro-details-btn").forEach(function (btn) {
 				btn.addEventListener("click", function () {
 					var panel = document.getElementById(btn.getAttribute("aria-controls"));
@@ -3387,6 +3393,12 @@ class V4V_Music_Link_Resolver_Pro {
 
 					var label = btn.querySelector(".v4v-musiclink-pro-details-label");
 					if (label) { label.textContent = open ? btn.getAttribute("data-show") : btn.getAttribute("data-hide"); }
+
+					// The arrow follows the label: down while collapsed,
+					// up while expanded - the same aria-hidden treatment
+					// the Share icon gets.
+					var arrow = btn.querySelector(".v4v-musiclink-pro-details-arrow");
+					if (arrow) { arrow.textContent = open ? "▾" : "▴"; }
 				});
 			});
 
@@ -5984,6 +5996,7 @@ JS;
 						data-hide="<?php esc_attr_e( 'Hide details', 'v4v-musiclink-pro' ); ?>"
 					>
 						<span class="v4v-musiclink-pro-details-label"><?php esc_html_e( 'Show details', 'v4v-musiclink-pro' ); ?></span>
+						<span class="v4v-musiclink-pro-details-arrow" aria-hidden="true">▾</span>
 					</button>
 				<?php endif; ?>
 			</p>
