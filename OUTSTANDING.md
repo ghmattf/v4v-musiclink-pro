@@ -240,6 +240,51 @@ reports the affected row count. Both plugins, full rename applied.
 answer first - implement only on their go-ahead. Ordering is now settled:
 O11 shipped first, on 2026-10-05, so O14 may follow whenever they pick it).
 
+**2026-12-06 re-examination (after the Pro 1.20.43 security review): STILL
+relevant, but the symptom has moved and the MI half has narrowed.** Evidence
+from the current file:
+
+- `delete_transient()` appears **nowhere** in `v4v-musiclink-pro.php`, and
+  `handle_clear_cache()` / `handle_delete_cache_row()` only touch rows - so
+  every transient still outlives Clear-all, the per-app blank and a row
+  delete: `fountain_api_pro_v*` (30 d), `fountain_id_pro_v5_*` (30 d),
+  `fountain_frv_pro_v*` (reversal, 30 d), `mi_feed_pro_v*` / `mi_track_pro_v*`
+  negatives (1 h / 30 s) and the `v4v_musiclink_pro_mi_attempt_*` markers.
+- **Fountain half:** with no row the render still reads those transients
+  (`fountain_api_resolve()` ~4883, `fountain_try_resolve()` ~5076) and on a
+  hit `store_fountain_link()` (~4067 / ~4087) writes the answer straight back
+  into the table. So the original symptom ("deep link shown, tab has no row")
+  now **self-heals on the same view** - but the meaning of Clear did not
+  change: a Clear meant to drop a wrong link re-persists the same stale hit
+  within one page view. Clear still does not mean "re-resolve now".
+- **Blank-to-force-a-re-search is defeated the same way**, and that one has a
+  harness pin: `get_cached_fountain_url()` returns `''` for a blanked field,
+  then the 30-day transient answers and the identical URL is stored again.
+  `tests/test_stored_links.php` **S2** asserts exactly that behaviour today
+  (`no Fountain HTTP needed` + `resolved deep link is rendered`), so picking
+  O14 means deciding whether a *blanked row* also bypasses transients
+  (recommendation: yes - blanking is documented as "force a fresh search")
+  and rewriting S2's expectations.
+- **MI half is now negatives only:** positives live in rows alone, so the
+  only surviving gap is a remembered *failure* short-circuiting a row-less
+  fetch (`mi_fetch_feed()` ~5619 / `mi_fetch_track()` ~5658). The "are
+  remembered failures ignored too?" decision below is now the entire MI
+  question rather than a sub-question.
+- Cost if positives are skipped: after a Clear each release costs one live
+  look-up per view until it re-persists, bounded by the per-IP resolve budget
+  (60/min) and free on the no-key API side.
+
+**Two fix shapes (choose one when picking this item):**
+**(A)** as filed - thread a "no row" (and, if agreed, "row blanked") flag
+into `mi_get_*()` / `get_cached_fountain_url()` and have the fetch/resolve
+helpers skip their transient reads; robust against any future transient, but
+touches the MI, official-API and legacy Fountain paths. **(B)** make Clear
+purge instead: one `DELETE FROM {$wpdb->prefix}options WHERE option_name LIKE
+'_transient\_fountain_api_pro\_v1\_%'`-style query per key prefix on
+Clear/blank/row-delete (prefixes listed above) - no per-request cost at all,
+but every new transient must be added to that list; folding a global "cache
+epoch" option into the key strings is the durable variant of (B).
+
 **2026-11-23 triage (after O28 / Pro 1.20.37): still an issue, and now
 cheaper to fix.** O28 adds another 30-day transient that outlives a
 Cache-tab Clear (`fountain_api_pro_v…` lookup hits, plus the reversal
@@ -375,106 +420,6 @@ README usage sections for both versions gain the attribute.
 
 ---
 
-## O30. Short-code share links and better social previews (Pro only)
-
-**Status: Planned** (user picked 2026-11-29; phase 1 below is the first slice -
-implement the rest only on request).
-
-**Phase 2 (2026-11-29): implemented as Pro 1.20.39** - composed wide and square
-cards, embedded Inter subset, cached under uploads, per-IP budget, setting to
-turn it off. Not yet seen on a live link preview - check a real share. Font
-choice changed from the recommended Noto Sans to Inter: the cloud session
-could not reach the Noto download, and Inter was available to subset and
-embed with its licence text (no runtime download). Both cover Latin only, so
-non-Latin titles fall back to the plain cover. Short codes and the
-Share button: implemented as Pro 1.20.40 (not yet seen live - check a Share click,
-a short URL, an unknown code and an old ?album= link). O30 can be removed
-once 1.20.38-1.20.40 are released and confirmed.
-
-**Phase 1 progress (2026-11-29):** description wording, track title and
-`og:image:alt`/`twitter:image:alt` are released as Pro 1.20.38
-(local `tests/` harnesses were not run from the cloud session - run them
-when convenient). **Still open:** the larger cover
-image - nothing in the plugin knows where a bigger file lives, so
-`og:image` still carries the Music Index `image_url` (150 px for the
-Government Approved EP). `og:image:width`/`height` deliberately not added
-until the real size is known (a wrong size is worse than none).
-
-**What:** replace `?album=`/`?track=` share URLs with short links shaped like
-`/musiclink/k3x9q2/`, and make the link previews good. Pro only - the
-standard plugin stays shortcode-only on purpose.
-
-**Findings that led here (2026-11-29, microlink.io sharing debugger on
-`/musiclink/?album=204099cf-...`):** Pro's per-album tags already work -
-title, `og:url`/canonical with the query string, author and publisher all
-came through (an earlier "canonical collapses to /musiclink/" suspicion was
-the fetch tool dropping the query). The real defects are: (a) `og:image` is
-`.../government_approved_ep/cover-150.jpg`, a 150 px file - below the
-Facebook/X minimums and soft when enlarged; (b) the description was only
-`by <artist>` (14 chars, tool recommends ~90-155); (c) no `og:image:width`/
-`height`/`alt`. The tool's "missing published date" error is a false
-positive for a link page (`og:type` is `website`/`music.*`, not an article)
-- do not add `article:published_time`, and never use "now" as a date.
-
-**Decided wording (user, 2026-11-29):**
-- Album: `{album} by {artist}. Listen with your favorite music player.`
-- Track: `{track} by {artist}, from {album}. Listen with your favorite music player.`
-- Track `og:title` is the track title alone (the album moves into the
-  description), matching the approved mock-up.
-
-**Decided design (Pro):**
-- Short codes: 6 chars, lowercase letters/digits without look-alikes
-  (no `0 o 1 l`), `/musiclink/{code}/`. New `_pro` table: code, album guid,
-  optional track guid, created, last hit, hit count; unique key on
-  (album, track) so a release always gets the same code. Created by a
-  load-time schema-version check (direct-overwrite deploys never fire
-  activation hooks). Rewrite rule flushed once when the schema-version
-  option changes.
-- Unknown code: do **not** 404. Fall back to the normal /musiclink search
-  page with a short notice ("That link wasn't found. Search for the release
-  below."), `noindex`, generic OG tags, canonical never pointing at the
-  dead code.
-- Social tags on a code URL: self-referencing `og:url`/canonical, album or
-  track title, the new description, image with width/height/alt; hook an
-  SEO plugin's filters rather than compete with it.
-- Legacy `?album=` links keep working unchanged.
-- Version: minor bump (e.g. 1.21.0). Never a major bump without approval.
-
-**Preview image:**
-- Phase 1 (first slice): use the cover art alone as `og:image` at the
-  largest real size, with `og:image:width`/`height`/`alt`, plus the new
-  description wording. Blocked on finding a cover larger than 150 px for
-  each release (the current URL comes from Music Index `image_url`).
-- Phase 2 (optional, only after seeing phase 1 on real shares): a composed
-  1200x630 card (cover left full-height, title/artist/album/CTA/short link
-  right) and a square variant, drawn with GD and cached under `uploads/`,
-  keyed by code + content hash, falling back to the raw art on any failure.
-  Single-file plugin cannot bundle a font - would need a one-off TTF
-  download from a fixed host to `uploads/`. Mock-ups approved in design
-  review: wide card (cover | text), no black letterbox bars.
-
-**Decided (user, 2026-11-29):**
-1. Mint a short code on Share-button click (nonce + per-IP budget, only
-   for guids Music Index resolves) - not for every rendered release.
-2. Unknown code falls back to the search page with HTTP 200.
-3. Phase 2 font: none uploaded yet. Recommendation put to the user: Noto
-   Sans (SIL OFL 1.1) for its wide script coverage (titles may be
-   non-Latin); Inter is the nicer Latin-only alternative. Phase 2 itself
-   still undecided - judge after phase 1 on real shares. Check the host's
-   GD has FreeType (`imagettftext`) before relying on it.
-4. Keep legacy `?album=` links working as-is (no 301).
-5. Cover size: every RSS feed carries its own cover URL and larger covers
-   may not exist, so the plugin cannot assume a bigger file. The 150 px
-   cover is the feed's declared artwork; the lasting fix is larger covers
-   in the feeds themselves. Phase 1 therefore keeps using the feed/MI
-   image and adds no width/height tags.
-
-**Sites:** `compute_preview_fields()` (title/description/image),
-`render_meta_tags()` and `rewrite_all_meta_in_html()` (the "plugin only" and
-"entire site" emitters - both must change together), `resolve_release_meta()`,
-`musiclink_canonical_url()`, `get_guid_arg()`.
----
-
 ## O32. Public AJAX beacons: shared page-provenance nonces, per-IP-only budgets (analytics forgery + no aggregate cap)
 
 **Status: Open** (found in the 2026-12-06 security review of Pro 1.20.42;
@@ -539,6 +484,15 @@ exposure or code execution.
 ---
 
 ## Closed decisions (context only - not work items; do not re-open or re-propose)
+
+- **O30 short links + social previews - confirmed live and closed
+  (2026-12-06):** the user checked the real site and reported it OK, so the
+  item's last condition ("remove once 1.20.38-1.20.40 are released and
+  confirmed") is met. Shipped as Pro 1.20.38 (preview wording, track title,
+  image alts), 1.20.39 (composed wide/square cards, embedded Inter subset,
+  per-IP budget, setting) and 1.20.40 (short codes, Share button,
+  unknown-code fallback). Nothing left to verify; the non-Latin-title
+  fallback limitation is recorded in the 1.20.39 changelog entry.
 
 - **Pro-plugin security review, 2026-12-06 (at 1.20.42):** full re-read of
   `v4v-musiclink-pro.php` (8,345 lines) after the O30 short-link/card work and
