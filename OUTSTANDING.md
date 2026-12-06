@@ -475,7 +475,138 @@ positive for a link page (`og:type` is `website`/`music.*`, not an article)
 `musiclink_canonical_url()`, `get_guid_arg()`.
 ---
 
+## O31. Details panel prints third-party description HTML with `wp_kses_post()` - `class`/`id` survive, so it can clobber this plugin's own JS hooks
+
+**Status: Open** (found in the 2026-12-06 security review of Pro 1.20.42; not
+yet triaged by the user).
+
+**Severity: Low** - integrity/UI only, not XSS. Requires an attacker able to
+publish or alter a release's `description` in Music Index (a third-party
+feed/publisher), and the site to render that release.
+
+**What:** `render_html()` prints the release description as
+`echo wp_kses_post( wpautop( $details_text ) )` (~line 6006). Kses correctly
+blocks scripts, event-handler attributes and bad `href`/`src` protocols - but
+`wp-includes/kses.php` runs `$allowedposttags = array_map(
+'_wp_add_global_attributes', $allowedposttags )`, which adds **`class`,
+`id`, `style`, `data-*`, `aria-*`, `role`, `hidden`, `title` to every allowed
+element**, and the `post` allowlist keeps `<div>`, `<span>`, `<a>`, `<img>`,
+`<button>`, `<table>` and more. So description HTML can carry elements that
+match this plugin's own JS selectors.
+
+The panel sits ABOVE the app list and the modal (share row -> panel ->
+`v4v-musiclink-pro-heading` -> list), so by document order an injected node
+wins every first-match lookup in `inline_js()`:
+
+- `<span class="v4v-musiclink-pro-fountain"><a href="...">` beats
+  `querySelector(".v4v-musiclink-pro-fountain a")` (~3405): the real Fountain
+  button silently loses its confirm-modal, and the injected anchor inherits
+  the click handler.
+- `<div id="v4v-musiclink-pro-fountain-modal">` beats
+  `getElementById("v4v-musiclink-pro-fountain-modal")` (~3406): `modal.querySelector(".v4v-musiclink-pro-modal-ok")`
+  then returns null and `okBtn.addEventListener(...)` throws a TypeError,
+  aborting the rest of that block.
+- `<div class="v4v-musiclink-pro">` beats `querySelector(".v4v-musiclink-pro")`
+  in `logLaunch()` (~3291): that node has no `data-album`, so app-launch
+  logging stops without any error - silent analytics loss.
+- Injected `.v4v-musiclink-pro-search-*` nodes are what the search UI binds
+  to (~3133-3142) - the search box can be wired to markup inside the panel.
+- Injected `<img src>` / `<a href>` also put third-party fetches and links in
+  front of every visitor who reads the blurb (privacy/markup injection).
+
+**Why not XSS:** kses strips `on*` attributes, `wp_kses_bad_protocol()` kills
+`javascript:`/`data:` in `href`/`src`, and `style` goes through
+`safecss_filter_attr()`. Core source verified 2026-12-06.
+
+**Plan sketch:**
+1. Narrow the panel's allowlist - `wp_kses( wpautop( $details_text ), array( 'p'=>array(), 'br'=>array(), 'b'=>array(), 'strong'=>array(), 'i'=>array(), 'em'=>array(), 'ul'=>array(), 'ol'=>array(), 'li'=>array(), 'blockquote'=>array(), 'a'=>array('href'=>true) ) )`
+   (no `class`/`id`/`style`), or simply `wp_strip_all_tags( ..., true )` for a
+   prose blurb. Descriptions are plain RSS text in practice, so the loss is
+   theoretical.
+2. Defence in depth: scope the fountain selector to
+   `.v4v-musiclink-pro-list .v4v-musiclink-pro-fountain a` and prefer
+   `querySelector` on the modal over a bare `getElementById`.
+3. Tests: the harnesses stub `wp_kses_post` as identity
+   (`tests/test_stored_links.php`, `tests/v4vmusic_url_test.php`,
+   `tests/e2e/gen_page.php`); a `wp_kses` stub is needed there, plus a D-series
+   pin that a `class="v4v-musiclink-pro-fountain"` in a description does not
+   survive to the panel.
+
+**Sites:** `render_html()` (~6006), `inline_js()` (~3133, ~3291, ~3405-3450).
+
+---
+
+## O32. Public AJAX beacons: shared page-provenance nonces, per-IP-only budgets (analytics forgery + no aggregate cap)
+
+**Status: Open** (found in the 2026-12-06 security review of Pro 1.20.42;
+awaiting triage - the first half is a deliberate, documented design).
+
+**Severity: Low / Informational** - abuse and availability only, no data
+exposure or code execution.
+
+**What:**
+1. **Nonces are page-provenance, not identity.** For logged-out visitors
+   `wp_create_nonce()` has no session token, so every anonymous visitor
+   shares one nonce per 12-hour tick - fetch any page containing
+   `[musiclink_pro]` and all four public endpoints
+   (`ajax_search`, `ajax_log_open`, `ajax_log_app`, `ajax_mint_link`) are
+   callable. This is documented in `is_rate_limited()`'s own docblock and is
+   the right call for public endpoints; the consequence worth recording is
+   that **the view log is forgeable**: anyone can insert rows for real
+   releases at the default 30/min/IP, inflating or polluting the analytics
+   the Reports tab reports.
+2. **Every budget is per-`REMOTE_ADDR`** (correctly not `X-Forwarded-For`),
+   but there is no site-wide aggregate bucket, so a distributed client
+   multiplies upstream Music Index/Fountain traffic by its IP count. The
+   caps: `resolve` 60/min, `search` 30/min, `log_open`/`log_app` 30/min
+   (admin-settable to 600), `mint` 20/min, `card` 12/min.
+3. **Counter state lives in transients**: on a site without an object cache
+   each allowed request is a DB write (`set_transient`), so a sustained
+   in-budget flood is also write amplification.
+
+**Plan sketch (pick on request):**
+- Send an `Origin`/`Referer` check in the two log beacons (`sendBeacon`
+  always sends `Origin` on POST, including same-origin) - kills cross-site
+  scripted spam cheaply; direct scripted forgery remains possible, which may
+  be an accepted risk for a public beacon.
+- Optional site-wide aggregate bucket per endpoint alongside the per-IP one
+  (`is_rate_limited()` already namespaces by bucket; add a global key).
+- Accept-and-document the residual is a legitimate outcome - if so, move this
+  item to Closed decisions.
+
+**Sites:** `is_rate_limited()` (~4260), `search_rate_limited()` (~4409),
+`ajax_*` handlers (~611, ~656, ~1551, ~4293).
+
+---
+
+## O33. Hygiene backlog from the 2026-12-06 review (three informational nits)
+
+**Status: Open** (informational; fix opportunistically, none is urgent).
+
+1. **Unindexed lookup** - `search_fountain_link()` runs
+   `SELECT * ... WHERE fountain_url = %s` (~4524) on every pasted Fountain
+   share link; `fountain_url` is deliberately unindexed (see the
+   `cache_row_hash()` docblock on guid index sizes). Cheap at the current
+   one-row-per-release scale; add an index on `fountain_url` if the cache
+   table ever grows past a few thousand rows.
+2. **`.tmp` files in uploads** - `build_cards()` and `Card::font_file()`
+   write `<name>.<8 hex>.tmp` into `wp-content/uploads/v4v-musiclink-pro/`
+   (and `/cards/`) before `rename()`. Web-accessible for the duration of the
+   write, JPEG/OTF bytes only - no execution path. Use a dot-prefixed or
+   out-of-webroot temp dir if uploads are ever served unusually.
+3. **No aggregate rate cap anywhere** - cross-reference O32 item 2; fixing
+   it there closes this one.
+
+---
+
 ## Closed decisions (context only - not work items; do not re-open or re-propose)
+
+- **Pro-plugin security review, 2026-12-06 (at 1.20.42):** full re-read of
+  `v4v-musiclink-pro.php` (8,345 lines) after the O30 short-link/card work and
+  the 1.20.41 description panel - no critical or high findings; SQL, output
+  escaping, admin authz, outbound HTTP and dangerous sinks all verified clean
+  (coverage detail in the review turn). The three new items are O31 (low),
+  O32 (low/info) and O33 (info).
 
 - **Standard-plugin security review** (2026-10-06): no critical or
   high-severity findings across every surface (shortcode intake, output
