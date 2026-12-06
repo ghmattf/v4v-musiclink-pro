@@ -2,7 +2,7 @@
 /**
  * Plugin Name: V4V Music Link Resolver Pro
  * Description: PRO EDITION - isolated copy of V4V Music Link Resolver with entirely separate settings/options/cache/database storage from the standard edition, safe to run alongside it on the same site without conflicts. Uses the [musiclink_pro] shortcode (not [musiclink]). Provides guid-based cross-platform music links (Stablekraft, PodTunes.app, v4vmusic.com, Fountain) based on ?album={guid}&track={guid} in the page URL. With no guid supplied, shows a Music Index search box instead.
- * Version: 1.20.43
+ * Version: 1.20.44
  * Author: Matt Finlay
  *
  * USAGE:
@@ -301,6 +301,21 @@ class V4V_Music_Link_Resolver_Pro {
 	// remembered misses, the background refresh, the beacons and the
 	// search relay never spend it (see $resolve_budgeted).
 	const RESOLVE_RATE_MAX = 60;
+
+	/**
+	 * O32 (2026-12-06 security review): every budget is keyed on
+	 * REMOTE_ADDR, which is the right call for a spoof-proof client
+	 * identity but has no answer for a distributed one - N addresses
+	 * multiply the upstream Music Index/Fountain traffic and the log
+	 * writes by N. So each bucket ALSO keeps one site-wide counter, and
+	 * the site-wide ceiling is this factor times the per-IP cap: 10x the
+	 * busiest single client, high enough that a normal site never sees
+	 * it and low enough to bound a spread-out flood. Counted only over
+	 * requests the per-IP check already allowed, and - like the per-IP
+	 * counter - a rejected request never advances it, so hammering never
+	 * extends the block.
+	 */
+	const GLOBAL_RATE_FACTOR = 10;
 
 	/**
 	 * Per-IP budget for drawing composed preview cards (O30 phase 2) - each
@@ -631,6 +646,44 @@ class V4V_Music_Link_Resolver_Pro {
 	}
 
 	/**
+	 * Whether the AJAX request in front of us was made by a page on THIS
+	 * site (O32, 2026-12-06 security review).
+	 *
+	 * Every public endpoint's nonce only proves the request came from a
+	 * page holding the shortcode - for a logged-out visitor that nonce is
+	 * shared by all visitors, so it is page provenance, not identity, and
+	 * cross-site script running in someone else's browser could otherwise
+	 * post beacons (or searches) straight into this site. Browsers do
+	 * send a cross-origin marker on those requests: `Origin` on the
+	 * CORS-mode POST a sendBeacon issues (and on any cross-site request),
+	 * with `Referer` as the fallback when a referrer policy stripped it.
+	 *
+	 * Only a POSITIVE mismatch is rejected: a request carrying neither
+	 * header cannot be judged (a strict referrer policy can remove both),
+	 * and rejecting it would be indistinguishable from punishing curl -
+	 * which can forge the headers anyway. So this stops browser-driven
+	 * cross-site abuse; scripted same-origin forgery is bounded instead
+	 * by the per-IP and site-wide budgets in is_rate_limited(), and the
+	 * residual is recorded in OUTSTANDING.md (O32).
+	 *
+	 * @return bool False when the request is provably from another origin.
+	 */
+	private function request_is_same_origin() {
+		$origin = isset( $_SERVER['HTTP_ORIGIN'] ) ? trim( (string) wp_unslash( $_SERVER['HTTP_ORIGIN'] ) ) : '';
+		if ( '' === $origin ) {
+			$origin = isset( $_SERVER['HTTP_REFERER'] ) ? trim( (string) wp_unslash( $_SERVER['HTTP_REFERER'] ) ) : '';
+		}
+		if ( '' === $origin ) {
+			return true;
+		}
+
+		$host = strtolower( (string) wp_parse_url( $origin, PHP_URL_HOST ) );
+		$home = strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
+
+		return '' !== $host && $host === $home;
+	}
+
+	/**
 	 * AJAX beacon fired when a visitor picks a result on the search page -
 	 * the click that generates the shareable URL. This is the only thing
 	 * that logs an "open": the render it navigates to (and any later view
@@ -644,6 +697,12 @@ class V4V_Music_Link_Resolver_Pro {
 		// Same nonce action as the launch beacon - one "log write" token
 		// family, so already-cached pages keep verifying after upgrade.
 		check_ajax_referer( 'v4v_musiclink_pro_log_app', 'nonce' );
+
+		// Cross-site POST? Refuse before spending budget, a Music Index
+		// lookup or a row (O32).
+		if ( ! $this->request_is_same_origin() ) {
+			wp_send_json_error( null, 403 );
+		}
 
 		// Admin logging switch off: acknowledge and do nothing - no
 		// rate-limit budget spent, no Music Index lookup, no row. The
@@ -688,6 +747,12 @@ class V4V_Music_Link_Resolver_Pro {
 	 */
 	public function ajax_log_app() {
 		check_ajax_referer( 'v4v_musiclink_pro_log_app', 'nonce' );
+
+		// Cross-site POST? Refuse before spending budget, a Music Index
+		// lookup or a row (O32).
+		if ( ! $this->request_is_same_origin() ) {
+			wp_send_json_error( null, 403 );
+		}
 
 		// Admin logging switch off: acknowledge and do nothing - no
 		// rate-limit budget spent, no Music Index lookup, no row. The
@@ -1584,6 +1649,11 @@ class V4V_Music_Link_Resolver_Pro {
 	public function ajax_mint_link() {
 		check_ajax_referer( 'v4v_musiclink_pro_mint_link', 'nonce' );
 
+		// Cross-site POST? Refuse before spending budget or a DB row (O32).
+		if ( ! $this->request_is_same_origin() ) {
+			wp_send_json_error( null, 403 );
+		}
+
 		if ( $this->is_rate_limited( 'mint', self::MINT_RATE_MAX, MINUTE_IN_SECONDS ) ) {
 			wp_send_json_error( null, 429 );
 		}
@@ -2219,6 +2289,15 @@ class V4V_Music_Link_Resolver_Pro {
 			// (including their guids, titles and any hand-edited link).
 			$cleared = (int) $wpdb->query( "DELETE FROM {$table}" );
 
+			// O14 belt: the rows are only half of the cache. The lookup
+			// transients outlive them, and although a row-less render now
+			// skips remembered HITS anyway, dropping them here too means
+			// the first view after a Clear does not read them at all -
+			// remembered misses included, so Clear really is a fresh
+			// start. Transients are options, so this is one LIKE sweep
+			// over the options table.
+			$this->purge_lookup_transients();
+
 			$this->redirect_to_cache_tab( array( 'sl_cleared' => (string) $cleared ) );
 		} elseif ( isset( self::LINK_COLUMNS[ $scope ] ) ) {
 			// Blank that app's link column only: guids, titles, artist,
@@ -2240,6 +2319,48 @@ class V4V_Music_Link_Resolver_Pro {
 		} else {
 			$this->redirect_to_cache_tab( array( 'sl_cleared' => '0' ) );
 		}
+	}
+
+	/**
+	 * Drops every transient the resolve paths read (O14), so a Clear-all
+	 * on the Cache tab means "re-resolve everything" rather than "delete
+	 * the rows and hope": the rows alone never controlled what a
+	 * row-less render answered from.
+	 *
+	 * Names mirror the keys the readers build - the official-API lookup,
+	 * the legacy next-action hits, the id reversal, the album-page cache,
+	 * the two Music Index negative caches and the background-refresh
+	 * attempt markers - and each is swept as both its value row
+	 * (`_transient_{name}`) and its expiry row
+	 * (`_transient_timeout_{name}`), since transients are options. One
+	 * statement, prefix LIKE: new transients added to these families are
+	 * covered automatically; a genuinely new family has to be added here.
+	 *
+	 * Rate-limit counters, the search cache and the short-link state are
+	 * deliberately NOT swept - none of them describe a release.
+	 */
+	private function purge_lookup_transients() {
+		global $wpdb;
+
+		$names = array(
+			'fountain_api_pro_v' . self::FOUNTAIN_API_SCHEMA . '_',
+			'fountain_id_pro_v5_',
+			'fountain_frv_pro_v' . self::FOUNTAIN_API_SCHEMA . '_',
+			'fountain_albumpage_pro_v1_',
+			'mi_feed_pro_v' . self::CACHE_SCHEMA_VERSION . '_',
+			'mi_track_pro_v' . self::CACHE_SCHEMA_VERSION . '_',
+			'v4v_musiclink_pro_mi_attempt_',
+		);
+
+		$like = array();
+		foreach ( $names as $name ) {
+			$like[] = '_transient_' . $name . '%';
+			$like[] = '_transient_timeout_' . $name . '%';
+		}
+
+		$clause = implode( ' OR ', array_fill( 0, count( $like ), 'option_name LIKE %s' ) );
+		// phpcs:ignore WordPress.DB.PreparedSQL.PreparedSQLNotPrepared -- built above, every value bound below.
+		$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->prefix}options WHERE {$clause}", $like ) );
 	}
 
 	public function register_settings() {
@@ -2991,7 +3112,7 @@ class V4V_Music_Link_Resolver_Pro {
 		wp_enqueue_style( 'v4v-musiclink-pro' );
 		wp_add_inline_style( 'v4v-musiclink-pro', $this->inline_css() );
 
-		wp_register_script( 'v4v-musiclink-pro', false, array(), '1.20.43', true );
+		wp_register_script( 'v4v-musiclink-pro', false, array(), '1.20.44', true );
 		wp_enqueue_script( 'v4v-musiclink-pro' );
 		wp_localize_script( 'v4v-musiclink-pro', 'v4vMusicLinkPro', array(
 			'ajaxUrl'   => admin_url( 'admin-ajax.php' ),
@@ -3042,11 +3163,26 @@ class V4V_Music_Link_Resolver_Pro {
 			}
 			.v4v-musiclink-pro-share-btn:hover,
 			.v4v-musiclink-pro-details-btn:hover { background-color: #f0f0f0; }
-			/* The arrow sits in the icon slot the Share button uses for
-			   its link glyph: same gap, sized down a touch and muted, so
-			   it reads as a disclosure caret rather than an emoji. */
+			/* The caret sits in the icon slot the Share button gives its
+			   link glyph: a drawn chevron in a 1.25em box (the optical
+			   size of that emoji) rather than a 0.8em text character, in
+			   the colour of the button text so it reads as part of the
+			   control. It points down while collapsed and is rotated
+			   180deg to point up while expanded - driven off
+			   aria-expanded in CSS, so the arrow can never desync from
+			   the label. */
 			.v4v-musiclink-pro-details-arrow {
-				font-size: 0.8em; line-height: 1; color: #666;
+				display: inline-flex; align-items: center; justify-content: center;
+				width: 1.25em; height: 1.25em; line-height: 1;
+				transition: transform 0.15s ease-out;
+			}
+			.v4v-musiclink-pro-details-arrow svg { display: block; width: 100%; height: 100%; }
+			.v4v-musiclink-pro-details-arrow path {
+				fill: none; stroke: currentColor; stroke-width: 2;
+				stroke-linecap: round; stroke-linejoin: round;
+			}
+			.v4v-musiclink-pro-details-btn[aria-expanded="true"] .v4v-musiclink-pro-details-arrow {
+				transform: rotate(180deg);
 			}
 			/* The toggle sits at the right edge of the card, directly
 			   under the artwork (the right-hand element of the header
@@ -3428,11 +3564,9 @@ class V4V_Music_Link_Resolver_Pro {
 					var label = btn.querySelector(".v4v-musiclink-pro-details-label");
 					if (label) { label.textContent = open ? btn.getAttribute("data-show") : btn.getAttribute("data-hide"); }
 
-					// The arrow follows the label: down while collapsed,
-					// up while expanded - the same aria-hidden treatment
-					// the Share icon gets.
-					var arrow = btn.querySelector(".v4v-musiclink-pro-details-arrow");
-					if (arrow) { arrow.textContent = open ? "▾" : "▴"; }
+					// The caret needs no script here: aria-expanded (set
+					// above) is what rotates the chevron in CSS, so it
+					// always matches the label and the panel state.
 				});
 			});
 
@@ -4019,6 +4153,12 @@ JS;
 			// entry yet" or "entry whose link was blanked to force a
 			// re-search"; both fall through to the search below.
 			$cached_url = $this->get_cached_fountain_url( $album, $track );
+			// O14: '' means no row at all (a Clear) OR a row whose Fountain
+			// column was blanked - the documented way to force a fresh
+			// search. Either way this render resolves live instead of
+			// reusing the 30-day transient and re-storing the very answer
+			// that was just cleared; remembered misses still count.
+			$fountain_bypass = ( '' === $cached_url );
 
 			if ( '' !== $cached_url ) {
 				$fountain_url = $cached_url;
@@ -4036,7 +4176,7 @@ JS;
 				// together with its feed parent (O28), and this render is
 				// the one context that always holds both.
 				$fountain_hit         = $fountain_search_text
-					? $this->fountain_resolve( $fountain_target_guid, $fountain_search_text, $fountain_has_track ? $album : '' )
+					? $this->fountain_resolve( $fountain_target_guid, $fountain_search_text, $fountain_has_track ? $album : '', $fountain_bypass )
 					: null;
 
 				// A readable "no match" from the search action (the guid
@@ -4075,7 +4215,7 @@ JS;
 					// it is stored exactly like a search hit; every miss
 					// falls through to the search fallback untouched.
 					$album_fountain_hit = $album_title
-						? $this->fountain_resolve( $album, $album_title )
+						? $this->fountain_resolve( $album, $album_title, '', $fountain_bypass )
 						: null;
 					$track_fountain_id  = $album_fountain_hit
 						? $this->fountain_track_via_album_page( $album_fountain_hit['id'], $track )
@@ -4293,7 +4433,9 @@ JS;
 	 *    be locked out permanently.
 	 *
 	 * Keyed on REMOTE_ADDR only - never X-Forwarded-For, which any client can
-	 * spoof to mint itself a fresh bucket.
+	 * spoof to mint itself a fresh bucket. A second counter per bucket covers
+	 * the whole site at GLOBAL_RATE_FACTOR times the per-IP cap, so N spoofed
+	 * or real addresses cannot multiply the traffic by N (O32).
 	 *
 	 * @param string $bucket Namespace so separate endpoints don't share a budget.
 	 * @param int    $max    Allowed requests per window.
@@ -4310,6 +4452,21 @@ JS;
 		}
 
 		set_transient( $key, $hits + 1, $window );
+
+		// O32: the same budget again, once for the whole site, so a
+		// client spread across N addresses cannot multiply the traffic by
+		// N. Checked AFTER the per-IP counter (this request is one the
+		// per-IP window already allowed) and never advanced when over, so
+		// the sustained site-wide ceiling is exactly
+		// $max * GLOBAL_RATE_FACTOR per window.
+		$gkey   = 'v4v_rl_all_' . $bucket;
+		$ghits  = (int) get_transient( $gkey );
+		$gmax   = $max * self::GLOBAL_RATE_FACTOR;
+		if ( $ghits >= $gmax ) {
+			return true;
+		}
+
+		set_transient( $gkey, $ghits + 1, $window );
 		return false;
 	}
 
@@ -4331,6 +4488,12 @@ JS;
 	 */
 	public function ajax_search() {
 		check_ajax_referer( 'v4v_musiclink_pro_search', 'nonce' );
+
+		// Cross-site POST? Refuse before any upstream work (O32): this
+		// endpoint is the amplification risk of the four.
+		if ( ! $this->request_is_same_origin() ) {
+			wp_send_json_error( null, 403 );
+		}
 
 		$query = isset( $_POST['q'] ) ? sanitize_text_field( wp_unslash( $_POST['q'] ) ) : '';
 		$page  = isset( $_POST['page'] ) ? absint( $_POST['page'] ) : 1;
@@ -4814,14 +4977,14 @@ JS;
 	 * @param string $search_text Title the legacy search action matches on.
 	 * @param string $parent_guid Album/feed guid of the release - required for the official API to accept a track guid.
 	 */
-	private function fountain_resolve( $guid, $search_text, $parent_guid = '' ) {
-		$api = $this->fountain_api_resolve( $guid, $parent_guid );
+	private function fountain_resolve( $guid, $search_text, $parent_guid = '', $bypass_positives = false ) {
+		$api = $this->fountain_api_resolve( $guid, $parent_guid, $bypass_positives );
 
 		if ( is_array( $api ) ) {
 			return $api;
 		}
 
-		$result = $this->fountain_resolve_legacy( $guid, $search_text );
+		$result = $this->fountain_resolve_legacy( $guid, $search_text, $bypass_positives );
 
 		if ( '' === $api && ! $this->last_fountain_hits_parsed ) {
 			// The API gave a DEFINITIVE "not in Fountain" (200 with a
@@ -4872,7 +5035,7 @@ JS;
 	 * one and pin the fallback for a full FAIL_CACHE_TTL instead of
 	 * retrying in 30 seconds.
 	 */
-	private function fountain_api_resolve( $guid, $parent_guid = '' ) {
+	private function fountain_api_resolve( $guid, $parent_guid = '', $bypass_positives = false ) {
 		$guid   = $this->guard_guid( (string) $guid );
 		$parent = $this->guard_guid( (string) $parent_guid );
 		if ( '' === $guid ) {
@@ -4881,7 +5044,11 @@ JS;
 
 		$cache_key = 'fountain_api_pro_v' . self::FOUNTAIN_API_SCHEMA . '_' . md5( $guid . '|' . $parent );
 		$cached    = get_transient( $cache_key );
-		if ( false !== $cached ) {
+		// O14: no cache row (a Clear) or a blanked link means "resolve this
+		// now", so a remembered HIT is skipped and the call goes out live;
+		// remembered MISSES are still honoured - an outage must not turn
+		// every row-less view into a blocking POST.
+		if ( false !== $cached && ! ( $bypass_positives && is_array( $cached ) ) ) {
 			if ( is_array( $cached ) ) {
 				return $cached;
 			}
@@ -4988,14 +5155,14 @@ JS;
 	 * once the hash is fixed.
 	 */
 
-	private function fountain_resolve_legacy( $guid, $search_text ) {
+	private function fountain_resolve_legacy( $guid, $search_text, $bypass_positives = false ) {
 		$next_action = get_option( 'v4v_musiclink_pro_fountain_next_action', '' );
 		if ( ! $next_action && defined( 'V4V_MUSICLINK_FOUNTAIN_NEXT_ACTION' ) ) {
 			$next_action = V4V_MUSICLINK_FOUNTAIN_NEXT_ACTION; // Optional fallback for advanced users.
 		}
 
 		if ( $next_action ) {
-			$result = $this->fountain_try_resolve( $guid, $search_text, $next_action );
+			$result = $this->fountain_try_resolve( $guid, $search_text, $next_action, $bypass_positives );
 			if ( $result ) {
 				return $result;
 			}
@@ -5033,7 +5200,7 @@ JS;
 				continue; // Already tried (and failed) above - don't repeat it.
 			}
 
-			$result = $this->fountain_try_resolve( $guid, $search_text, $candidate );
+			$result = $this->fountain_try_resolve( $guid, $search_text, $candidate, $bypass_positives );
 			if ( $result ) {
 				update_option( 'v4v_musiclink_pro_fountain_next_action', $candidate );
 				return $result;
@@ -5065,7 +5232,7 @@ JS;
 	 * what lets fountain_resolve() tell "this id is alive and simply has no
 	 * match" from "this id is dead" while probing several candidates.
 	 */
-	private function fountain_try_resolve( $guid, $search_text, $next_action ) {
+	private function fountain_try_resolve( $guid, $search_text, $next_action, $bypass_positives = false ) {
 		$this->last_fountain_hits_parsed = false;
 
 		// v5: the cached value is now the whole hit (id + _type), not just
@@ -5074,7 +5241,10 @@ JS;
 		// behind and re-resolved once each.
 		$cache_key = 'fountain_id_pro_v5_' . md5( $guid . '|' . $next_action );
 		$cached    = get_transient( $cache_key );
-		if ( false !== $cached ) {
+		// O14: a remembered HIT is skipped when there is no row (or the
+		// link was blanked), so a Clear or a blank forces the live POST;
+		// a remembered miss still answers, so an outage stays cheap.
+		if ( false !== $cached && ! ( $bypass_positives && is_array( $cached ) ) ) {
 			return $cached ? $cached : null;
 		}
 
@@ -6036,7 +6206,7 @@ JS;
 						data-hide="<?php esc_attr_e( 'Hide details', 'v4v-musiclink-pro' ); ?>"
 					>
 						<span class="v4v-musiclink-pro-details-label"><?php esc_html_e( 'Show details', 'v4v-musiclink-pro' ); ?></span>
-						<span class="v4v-musiclink-pro-details-arrow" aria-hidden="true">▾</span>
+						<span class="v4v-musiclink-pro-details-arrow" aria-hidden="true"><svg viewBox="0 0 12 8" focusable="false"><path d="M1 1.5 L6 6.5 L11 1.5" /></svg></span>
 					</button>
 				<?php endif; ?>
 			</p>
