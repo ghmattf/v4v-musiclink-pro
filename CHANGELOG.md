@@ -3,6 +3,18 @@
 All notable changes to the V4V Music Link Resolver Pro plugin are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com/); versions follow [Semantic Versioning](https://semver.org/). The standard plugin lives in the sibling repository `ghmattf/v4v-musiclink`.
 
+## Resolver Pro (v4v-musiclink-pro) — [1.20.43] - 2026-12-06
+
+### Security
+
+- **The "Show details" panel prints the release description through a prose-only HTML allowlist** (O31, from the 2026-12-06 security review). The panel used `wp_kses_post()`, which runs core's `_wp_add_global_attributes()` over every allowed tag - so `class`, `id`, `style`, `data-*`, `aria-*`, `role` and `hidden` survived on `<span>`, `<div>`, `<a>` and friends. The panel renders *above* the app list, so third-party description HTML could inject an element matching this plugin's own first-match selectors (`.v4v-musiclink-pro-fountain a`, `#v4v-musiclink-pro-fountain-modal`) and silently steal the Fountain confirm-modal or the launch logger. The panel now passes the new `DETAILS_ALLOWED_HTML` constant - paragraphs, line breaks, emphasis, lists, blockquote/cite and links (`href` only) - which carries **no global attributes**, so `class`/`id`/`style` cannot reach the panel at all. Not a script-injection fix: kses already blocked event handlers and bad URL protocols; this closes the DOM-clobbering/integrity hole.
+- **Defence in depth in the inline JS.** The Fountain link lookup is scoped to `.v4v-musiclink-pro-list` (markup this plugin owns) instead of the whole document, the modal is rejected when it resolves to a node inside the details panel, and the modal's OK/Cancel buttons are null-checked before their listeners are wired - a wrong match can no longer throw and abort the rest of the block.
+
+### Notes
+
+- Plain-text descriptions (what RSS descriptions actually are in practice) render exactly as they did before; only markup inside a description is narrowed.
+- Local regression suite: `tests/test_stored_links.php` gained 11 `D5` pins - the panel output is stripped of `class`/`id`/`onclick`/`<script>` by a mini-kses stand-in that records the allowlist, the allowlist itself is pinned to `DETAILS_ALLOWED_HTML` with no global attributes, and the plugin source is pinned for the scoped selector and modal guard; `tests/e2e/gen_page.php` gained two structural checks for the same JS. All 15 harnesses green (826 checks, including `fountain_live_test` 12/12 against the live API); `tests/` is gitignored tooling, so none of it is tracked.
+
 ## Resolver Pro (v4v-musiclink-pro) — [1.20.42] - 2026-12-05
 
 ### Added
