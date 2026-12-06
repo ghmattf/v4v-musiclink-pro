@@ -2,7 +2,7 @@
 /**
  * Plugin Name: V4V Music Link Resolver Pro
  * Description: PRO EDITION - isolated copy of V4V Music Link Resolver with entirely separate settings/options/cache/database storage from the standard edition, safe to run alongside it on the same site without conflicts. Uses the [musiclink_pro] shortcode (not [musiclink]). Provides guid-based cross-platform music links (Stablekraft, PodTunes.app, v4vmusic.com, Fountain) based on ?album={guid}&track={guid} in the page URL. With no guid supplied, shows a Music Index search box instead.
- * Version: 1.20.45
+ * Version: 1.20.46
  * Author: Matt Finlay
  *
  * USAGE:
@@ -3116,7 +3116,7 @@ class V4V_Music_Link_Resolver_Pro {
 		wp_enqueue_style( 'v4v-musiclink-pro' );
 		wp_add_inline_style( 'v4v-musiclink-pro', $this->inline_css() );
 
-		wp_register_script( 'v4v-musiclink-pro', false, array(), '1.20.45', true );
+		wp_register_script( 'v4v-musiclink-pro', false, array(), '1.20.46', true );
 		wp_enqueue_script( 'v4v-musiclink-pro' );
 		wp_localize_script( 'v4v-musiclink-pro', 'v4vMusicLinkPro', array(
 			'ajaxUrl'   => admin_url( 'admin-ajax.php' ),
@@ -3169,10 +3169,14 @@ class V4V_Music_Link_Resolver_Pro {
 			.v4v-musiclink-pro-details-btn:hover { background-color: #f0f0f0; }
 			/* The caret sits in the icon slot the Share button gives its
 			   link glyph: a drawn chevron in a 1.25em box (the optical
-			   size of that emoji) rather than a 0.8em text character, in
-			   the colour of the button text so it reads as part of the
-			   control. It points down while collapsed and is rotated
-			   180deg to point up while expanded - driven off
+			   size of that emoji) rather than a 0.8em text character. It
+			   is stroked in a light blue-grey instead of the near-black
+			   text colour of the button, so it reads as light as the
+			   chain-link emoji to its left; that glyph takes its colour
+			   from the emoji font of each visitor, which CSS cannot
+			   read, so this is the matching CSS tone rather than a
+			   sample of it. It points down while collapsed and is
+			   rotated 180deg to point up while expanded - driven off
 			   aria-expanded in CSS, so the arrow can never desync from
 			   the label. */
 			.v4v-musiclink-pro-details-arrow {
@@ -3182,7 +3186,7 @@ class V4V_Music_Link_Resolver_Pro {
 			}
 			.v4v-musiclink-pro-details-arrow svg { display: block; width: 100%; height: 100%; }
 			.v4v-musiclink-pro-details-arrow path {
-				fill: none; stroke: currentColor; stroke-width: 2;
+				fill: none; stroke: #6f8fb8; stroke-width: 2;
 				stroke-linecap: round; stroke-linejoin: round;
 			}
 			.v4v-musiclink-pro-details-btn[aria-expanded="true"] .v4v-musiclink-pro-details-arrow {
