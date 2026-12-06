@@ -3,6 +3,19 @@
 All notable changes to the V4V Music Link Resolver Pro plugin are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com/); versions follow [Semantic Versioning](https://semver.org/). The standard plugin lives in the sibling repository `ghmattf/v4v-musiclink`.
 
+## Resolver Pro (v4v-musiclink-pro) — [1.20.45] - 2026-12-06
+
+### Changed
+
+- **Picking a search result now lands on the short link.** The click that used to build `?album={guid}&track={guid}` now asks the server for the release's 6-character code (the same `ajax_mint_link` the Share button uses) and navigates to `/{page}/{code}/` instead - so the URL a pick generates, and therefore the URL anyone shares from the address bar, is the short one. Minting still happens only on a deliberate act that *creates* the URL (a Share click or a pick), never on a plain page view, and one code per release means a repeat pick reuses the existing row.
+  - **The page id now travels on the markup**: `data-post` is on the search root as well as the release container, because the search page has no Share button to read it from and the mint endpoint needs a published page holding the shortcode. `0` (no post context) is treated as "long URL only".
+  - **Every failure falls back to the long URL** the page used to build: no page id, no nonce, plain permalinks (mint answers 400), the mint budget exhausted (429, 20/min per IP), an error payload, a transport failure, or no answer within 5 seconds. A `gone` guard makes sure a slow mint answered *after* the timeout cannot navigate a second time.
+  - The search-result **open beacon still fires first** (the pick is still the event that generates the URL), and the pick spends the existing `mint` budget - no new endpoint, table or option.
+
+### Notes
+
+- Local regression suite: `tests/test_stored_links.php` gained `P1`-`P8` (both roots carry `data-post`, the pick mints with page id + guids, falls back to the long URL, guards the timeout/double-navigate, and beacons before navigating); `tests/test_app_launch.php`'s `N9` navigation pin now tracks the pick instead of the removed `url.toString()` line, plus `N10`-`N13` for the mint, the page id, the fallback and the guard; `tests/e2e/gen_page.php` gained four structural checks for the same. All 15 harnesses green (857 checks, including `fountain_live_test` 12/12); mutation-checked - removing the pick call or the search root's `data-post` fails the new pins. `tests/` is gitignored tooling, so none of it is tracked.
+
 ## Resolver Pro (v4v-musiclink-pro) — [1.20.44] - 2026-12-06
 
 ### Security

@@ -333,6 +333,15 @@ README usage sections for both versions gain the attribute.
 
 ## Closed decisions (context only - not work items; do not re-open or re-propose)
 
+- **Mint trigger widened: a search pick mints too (2026-12-06, Pro
+  1.20.45):** O30's rule was "mint on a Share click, never on a plain page
+  view". A pick is the moment the release URL comes into existence, so it
+  now mints and lands on `/{page}/{code}/` instead of the long
+  `?album=&track=` form - still never on a plain page view, still one code
+  per release, still falling back to the long URL on any failure (no
+  `data-post` on the root, plain permalinks, mint budget, error, 5s
+  timeout). Do not "restore" the Share-only rule.
+
 - **O14 cache bypass on Clear/blank - shipped as Pro 1.20.44
   (2026-12-06):** a render with no cache row (or a blanked Fountain column)
   now skips remembered POSITIVE transient hits and resolves live - the
