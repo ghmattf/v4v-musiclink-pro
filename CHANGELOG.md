@@ -3,6 +3,16 @@
 All notable changes to the V4V Music Link Resolver Pro plugin are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com/); versions follow [Semantic Versioning](https://semver.org/). The standard plugin lives in the sibling repository `ghmattf/v4v-musiclink`.
 
+## Resolver Pro (v4v-musiclink-pro) — [1.20.46] - 2026-12-06
+
+### Changed
+
+- **The "Show details" caret is lighter.** The chevron is now stroked in a light blue-grey (`#6f8fb8`) instead of inheriting the button's near-black text colour, so it reads as light as the 🔗 chain emoji on the Share button beside it. (That emoji takes its colour from each visitor's emoji font, which CSS cannot read - `#6f8fb8` is the matching CSS tone, not a sample of it.) The rotate-off-`aria-expanded` behaviour is unchanged.
+
+### Notes
+
+- Pins updated in `tests/test_stored_links.php` (`D1` now also asserts the caret is *not* `currentColor`) and `tests/e2e/gen_page.php`. All 15 harnesses green (858 checks, `fountain_live_test` 12/12); mutation-checked - reverting the stroke to `currentColor` fails both pins. `tests/` is gitignored tooling.
+
 ## Resolver Pro (v4v-musiclink-pro) — [1.20.45] - 2026-12-06
 
 ### Changed
