@@ -2,7 +2,7 @@
 /**
  * Plugin Name: V4V Music Link Resolver Pro
  * Description: PRO EDITION - isolated copy of V4V Music Link Resolver with entirely separate settings/options/cache/database storage from the standard edition, safe to run alongside it on the same site without conflicts. Uses the [musiclink_pro] shortcode (not [musiclink]). Provides guid-based cross-platform music links (Stablekraft, PodTunes.app, v4vmusic.com, Fountain) based on ?album={guid}&track={guid} in the page URL. With no guid supplied, shows a Music Index search box instead.
- * Version: 1.20.42
+ * Version: 1.20.43
  * Author: Matt Finlay
  *
  * USAGE:
@@ -237,6 +237,40 @@ class V4V_Music_Link_Resolver_Pro {
 	const CACHE_EDIT_COLUMNS = array(
 		'fountain' => 'fountain_url',
 		'art'      => 'image_url',
+	);
+
+	/**
+	 * The HTML the "Show details" panel may print for a release's
+	 * description (security review 2026-12-06, O31).
+	 *
+	 * wp_kses_post() would have been the lazy choice, but kses runs every
+	 * entry in $allowedposttags through _wp_add_global_attributes(), which
+	 * adds class, id, style, data-*, aria-*, role, hidden and title to
+	 * every allowed element - and the panel renders ABOVE the app list, so
+	 * an injected <span class="v4v-musiclink-pro-fountain"> or
+	 * <div id="v4v-musiclink-pro-fountain-modal"> would have won this
+	 * plugin's own first-match JS lookups. Descriptions are plain RSS text
+	 * in practice, so prose tags with NO global attributes are enough; the
+	 * inline JS scopes its selectors to the app list as the second layer.
+	 */
+	const DETAILS_ALLOWED_HTML = array(
+		'p'          => array(),
+		'br'         => array(),
+		'b'          => array(),
+		'strong'     => array(),
+		'i'          => array(),
+		'em'         => array(),
+		'u'          => array(),
+		's'          => array(),
+		'small'      => array(),
+		'sub'        => array(),
+		'sup'        => array(),
+		'ul'         => array(),
+		'ol'         => array(),
+		'li'         => array(),
+		'blockquote' => array(),
+		'cite'       => array(),
+		'a'          => array( 'href' => true ),
 	);
 
 	// Search pagination. Music Index caps `limit` at 100 and pages the rest
@@ -2957,7 +2991,7 @@ class V4V_Music_Link_Resolver_Pro {
 		wp_enqueue_style( 'v4v-musiclink-pro' );
 		wp_add_inline_style( 'v4v-musiclink-pro', $this->inline_css() );
 
-		wp_register_script( 'v4v-musiclink-pro', false, array(), '1.20.42', true );
+		wp_register_script( 'v4v-musiclink-pro', false, array(), '1.20.43', true );
 		wp_enqueue_script( 'v4v-musiclink-pro' );
 		wp_localize_script( 'v4v-musiclink-pro', 'v4vMusicLinkPro', array(
 			'ajaxUrl'   => admin_url( 'admin-ajax.php' ),
@@ -3402,11 +3436,17 @@ class V4V_Music_Link_Resolver_Pro {
 				});
 			});
 
-			var fountainLink = document.querySelector(".v4v-musiclink-pro-fountain a");
+			// Scoped to the app list, and the modal rejected when it sits
+			// inside the details panel: that panel prints third-party
+			// description HTML ABOVE this list, so a document-level match
+			// could be won by markup in the blurb (security review
+			// 2026-12-06, O31 - the panel's allowlist already drops class/id,
+			// this is the belt to that braces).
+			var fountainLink = document.querySelector(".v4v-musiclink-pro-list .v4v-musiclink-pro-fountain a");
 			var modal = document.getElementById("v4v-musiclink-pro-fountain-modal");
-			if (fountainLink && modal) {
-				var okBtn     = modal.querySelector(".v4v-musiclink-pro-modal-ok");
-				var cancelBtn = modal.querySelector(".v4v-musiclink-pro-modal-cancel");
+			var okBtn = modal ? modal.querySelector(".v4v-musiclink-pro-modal-ok") : null;
+			var cancelBtn = modal ? modal.querySelector(".v4v-musiclink-pro-modal-cancel") : null;
+			if (fountainLink && modal && okBtn && cancelBtn && !modal.closest(".v4v-musiclink-pro-details")) {
 				var pendingHref = null;
 
 				function closeModal() {
@@ -6003,7 +6043,7 @@ JS;
 
 			<?php if ( $has_details ) : ?>
 				<div class="v4v-musiclink-pro-details" id="<?php echo esc_attr( $details_id ); ?>" hidden>
-					<?php echo wp_kses_post( wpautop( $details_text ) ); ?>
+					<?php echo wp_kses( wpautop( $details_text ), self::DETAILS_ALLOWED_HTML ); ?>
 				</div>
 			<?php endif; ?>
 
