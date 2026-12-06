@@ -234,113 +234,6 @@ fill used for a pair with no cached MI data).
 reports the affected row count. Both plugins, full rename applied.
 ---
 
-## O14. No matching cache row → ignore transient TTLs and refresh live
-
-**Status: Planned** (user requested 2026-10-04; they asked for the design Applies to both plugins; also tracked in the sibling repository (`ghmattf/v4v-musiclink` for standard / `ghmattf/v4v-musiclink-pro` for Pro) since the 2026-10-11 repo split.
-answer first - implement only on their go-ahead. Ordering is now settled:
-O11 shipped first, on 2026-10-05, so O14 may follow whenever they pick it).
-
-**2026-12-06 re-examination (after the Pro 1.20.43 security review): STILL
-relevant, but the symptom has moved and the MI half has narrowed.** Evidence
-from the current file:
-
-- `delete_transient()` appears **nowhere** in `v4v-musiclink-pro.php`, and
-  `handle_clear_cache()` / `handle_delete_cache_row()` only touch rows - so
-  every transient still outlives Clear-all, the per-app blank and a row
-  delete: `fountain_api_pro_v*` (30 d), `fountain_id_pro_v5_*` (30 d),
-  `fountain_frv_pro_v*` (reversal, 30 d), `mi_feed_pro_v*` / `mi_track_pro_v*`
-  negatives (1 h / 30 s) and the `v4v_musiclink_pro_mi_attempt_*` markers.
-- **Fountain half:** with no row the render still reads those transients
-  (`fountain_api_resolve()` ~4883, `fountain_try_resolve()` ~5076) and on a
-  hit `store_fountain_link()` (~4067 / ~4087) writes the answer straight back
-  into the table. So the original symptom ("deep link shown, tab has no row")
-  now **self-heals on the same view** - but the meaning of Clear did not
-  change: a Clear meant to drop a wrong link re-persists the same stale hit
-  within one page view. Clear still does not mean "re-resolve now".
-- **Blank-to-force-a-re-search is defeated the same way**, and that one has a
-  harness pin: `get_cached_fountain_url()` returns `''` for a blanked field,
-  then the 30-day transient answers and the identical URL is stored again.
-  `tests/test_stored_links.php` **S2** asserts exactly that behaviour today
-  (`no Fountain HTTP needed` + `resolved deep link is rendered`), so picking
-  O14 means deciding whether a *blanked row* also bypasses transients
-  (recommendation: yes - blanking is documented as "force a fresh search")
-  and rewriting S2's expectations.
-- **MI half is now negatives only:** positives live in rows alone, so the
-  only surviving gap is a remembered *failure* short-circuiting a row-less
-  fetch (`mi_fetch_feed()` ~5619 / `mi_fetch_track()` ~5658). The "are
-  remembered failures ignored too?" decision below is now the entire MI
-  question rather than a sub-question.
-- Cost if positives are skipped: after a Clear each release costs one live
-  look-up per view until it re-persists, bounded by the per-IP resolve budget
-  (60/min) and free on the no-key API side.
-
-**Two fix shapes (choose one when picking this item):**
-**(A)** as filed - thread a "no row" (and, if agreed, "row blanked") flag
-into `mi_get_*()` / `get_cached_fountain_url()` and have the fetch/resolve
-helpers skip their transient reads; robust against any future transient, but
-touches the MI, official-API and legacy Fountain paths. **(B)** make Clear
-purge instead: one `DELETE FROM {$wpdb->prefix}options WHERE option_name LIKE
-'_transient\_fountain_api_pro\_v1\_%'`-style query per key prefix on
-Clear/blank/row-delete (prefixes listed above) - no per-request cost at all,
-but every new transient must be added to that list; folding a global "cache
-epoch" option into the key strings is the durable variant of (B).
-
-**2026-11-23 triage (after O28 / Pro 1.20.37): still an issue, and now
-cheaper to fix.** O28 adds another 30-day transient that outlives a
-Cache-tab Clear (`fountain_api_pro_v…` lookup hits, plus the reversal
-keys), so a cleared site can still render a deep link without
-re-resolving - the exact symptom below. The flip side: the live lookup
-this item would force is now a single no-key API GET instead of the
-Server-Action crawl, so the "go straight to live" half costs little. Any
-fix must cover the API lookup/reversal transients as well as the
-pre-existing hit/miss keys.
-
-**What:** when `cache_get_row()` returns nothing for the pair, stop
-consulting the transient caches and go straight to the live lookup, so a
-Clear on the Cache tab means "every release re-resolves now" rather than
-"delete the rows and hope".
-
-**Why (the user's hit, 2026-10-04):** Clear removes rows only - the
-transients outlive it - so after clearing every row on the site the page
-still rendered a deep Fountain link from the 30-day hit transient, and
-the tab showed no row for it. Same class of gap for MI: a remembered miss
-stops the fetch for up to `FAIL_CACHE_TTL`.
-
-**Sites (std; pro is the mirror at 1373 / 3606 / 3924 / 3947 / 3975 /
-3996 / 4028 / 4139):**
-- MI: `mi_get_feed()` 2199, `mi_get_track()` 2222 -> `mi_fetch_and_record()`
-  2253 -> `mi_fetch_feed()` 2274 / `mi_fetch_track()` 2306. Skip
-  `mi_take_legacy_positive()` (2416) and the `get_transient( $negative_key )`
-  check (2285 / 2316) when the caller had no row.
-- Fountain: `get_cached_fountain_url()` 869 -> `fountain_try_resolve()`
-  1884. Skip the `fountain_id_v5_*` read (positive AND, if the strict
-  version is chosen, the negative) when there is no row.
-- Background refreshes of rows that DO exist (`queue_mi_refresh()` /
-  `run_queued_mi_refresh()`) keep honouring negatives - that is not the
-  no-row case.
-
-**Open decision:** are remembered *failures* ignored too? TTLs are
-`FAIL_CACHE_TTL` = 1 h and `SOFT_FAIL_CACHE_TTL` = 30 s
-(`negative_cache_ttl()` 2596, `fountain_negative_cache_ttl()` 1970).
-Recommendation put to the user: ignore positives only, keep honouring
-failures - otherwise an outage turns every view of every row-less release
-into blocking API calls plus a Fountain POST per view, on the unofficial
-endpoint we are already careful with.
-
-**Ordering warning (resolved 2026-10-05):** this originally said to do
-O11 first, because ignoring the 30-day Fountain hit while self-heal was
-broken would have turned the user's one working deep link into
-`fountain.fm/discover` with nothing able to re-resolve it. O11 shipped as
-Resolver 1.22.24 / Pro 1.20.30, so that hazard is gone and O14 no longer
-has to wait on anything.
-
-**Plan sketch:** thread a "no row" flag from `mi_get_*()` /
-`get_cached_fountain_url()` into the fetch/resolve helpers; both plugins
-(identical after `_pro` normalization); extend `tmp/test_stored_links.php`
-with: no row + remembered MI miss => live fetch runs; no row + cached
-Fountain hit => POST attempted; row present => both still honoured.
----
-
 ## O18. New shortcode parameter accepting a direct fountain.fm link (both versions) - attribute only, never a URL query param
 
 **Status: On hold** (user deferred 2026-10-05 - scope and precedence Applies to both plugins; also tracked in the sibling repository (`ghmattf/v4v-musiclink` for standard / `ghmattf/v4v-musiclink-pro` for Pro) since the 2026-10-11 repo split.
@@ -420,49 +313,6 @@ README usage sections for both versions gain the attribute.
 
 ---
 
-## O32. Public AJAX beacons: shared page-provenance nonces, per-IP-only budgets (analytics forgery + no aggregate cap)
-
-**Status: Open** (found in the 2026-12-06 security review of Pro 1.20.42;
-awaiting triage - the first half is a deliberate, documented design).
-
-**Severity: Low / Informational** - abuse and availability only, no data
-exposure or code execution.
-
-**What:**
-1. **Nonces are page-provenance, not identity.** For logged-out visitors
-   `wp_create_nonce()` has no session token, so every anonymous visitor
-   shares one nonce per 12-hour tick - fetch any page containing
-   `[musiclink_pro]` and all four public endpoints
-   (`ajax_search`, `ajax_log_open`, `ajax_log_app`, `ajax_mint_link`) are
-   callable. This is documented in `is_rate_limited()`'s own docblock and is
-   the right call for public endpoints; the consequence worth recording is
-   that **the view log is forgeable**: anyone can insert rows for real
-   releases at the default 30/min/IP, inflating or polluting the analytics
-   the Reports tab reports.
-2. **Every budget is per-`REMOTE_ADDR`** (correctly not `X-Forwarded-For`),
-   but there is no site-wide aggregate bucket, so a distributed client
-   multiplies upstream Music Index/Fountain traffic by its IP count. The
-   caps: `resolve` 60/min, `search` 30/min, `log_open`/`log_app` 30/min
-   (admin-settable to 600), `mint` 20/min, `card` 12/min.
-3. **Counter state lives in transients**: on a site without an object cache
-   each allowed request is a DB write (`set_transient`), so a sustained
-   in-budget flood is also write amplification.
-
-**Plan sketch (pick on request):**
-- Send an `Origin`/`Referer` check in the two log beacons (`sendBeacon`
-  always sends `Origin` on POST, including same-origin) - kills cross-site
-  scripted spam cheaply; direct scripted forgery remains possible, which may
-  be an accepted risk for a public beacon.
-- Optional site-wide aggregate bucket per endpoint alongside the per-IP one
-  (`is_rate_limited()` already namespaces by bucket; add a global key).
-- Accept-and-document the residual is a legitimate outcome - if so, move this
-  item to Closed decisions.
-
-**Sites:** `is_rate_limited()` (~4260), `search_rate_limited()` (~4409),
-`ajax_*` handlers (~611, ~656, ~1551, ~4293).
-
----
-
 ## O33. Hygiene backlog from the 2026-12-06 review (three informational nits)
 
 **Status: Open** (informational; fix opportunistically, none is urgent).
@@ -478,12 +328,45 @@ exposure or code execution.
    (and `/cards/`) before `rename()`. Web-accessible for the duration of the
    write, JPEG/OTF bytes only - no execution path. Use a dot-prefixed or
    out-of-webroot temp dir if uploads are ever served unusually.
-3. **No aggregate rate cap anywhere** - cross-reference O32 item 2; fixing
-   it there closes this one.
 
 ---
 
 ## Closed decisions (context only - not work items; do not re-open or re-propose)
+
+- **O14 cache bypass on Clear/blank - shipped as Pro 1.20.44
+  (2026-12-06):** a render with no cache row (or a blanked Fountain column)
+  now skips remembered POSITIVE transient hits and resolves live - the
+  `$fountain_bypass` flag in `render()`, threaded through
+  `fountain_api_resolve()`, `fountain_resolve_legacy()` and
+  `fountain_try_resolve()`. Remembered MISSES are still honoured, so an
+  outage cannot turn every row-less view into blocking calls. Clear-all
+  additionally sweeps the resolve-transient families by key prefix (value
+  row and expiry row alike) via `purge_lookup_transients()` - the rows were
+  only half the cache. The MI half needed **no code change**: positives
+  live in rows alone, and remembered failures stay honoured by design. The
+  "blanking forces a fresh search" promise is now real, so
+  `tests/test_stored_links.php` S2/S4/H1 were rewritten to the new
+  semantics (S2 now pins the LIVE lookup) and H2 pins the purge. The
+  standard plugin never resolves at all (O21), so its half of the old
+  "applies to both plugins" framing is moot here; if the sibling
+  repository's copy of this item still stands, it is that repo's session
+  to close.
+- **O32 public AJAX budgets - shipped as Pro 1.20.44 (2026-12-06):** two
+  layers landed. (1) A same-origin gate on all four public endpoints
+  (`request_is_same_origin()`: `Origin`, falling back to `Referer`, checked
+  against `home_url()`'s host; only a POSITIVE mismatch is refused with 403,
+  before any budget, upstream call or row) - this kills browser-driven
+  cross-site beacon spam. (2) A site-wide aggregate bucket per rate bucket
+  (`v4v_rl_all_<bucket>`, `GLOBAL_RATE_FACTOR` = 10x the per-IP cap) inside
+  `is_rate_limited()`, checked after the per-IP counter and never advanced
+  when over, so N addresses can no longer multiply upstream/log traffic by
+  N. **Accepted residual, documented rather than fixed:** `curl` can forge
+  `Origin`/`Referer`, so scripted same-origin-looking forgery of log rows
+  survives - bounded now by the per-IP and site-wide budgets instead of
+  being unlimited. The transient write amplification (item 3 of the old
+  entry) is unchanged and likewise accepted: counters are transients, free
+  on object-cached sites, one options write each elsewhere. The old O33
+  item 3 ("no aggregate rate cap anywhere") closed with this.
 
 - **O30 short links + social previews - confirmed live and closed
   (2026-12-06):** the user checked the real site and reported it OK, so the

@@ -3,6 +3,26 @@
 All notable changes to the V4V Music Link Resolver Pro plugin are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com/); versions follow [Semantic Versioning](https://semver.org/). The standard plugin lives in the sibling repository `ghmattf/v4v-musiclink`.
 
+## Resolver Pro (v4v-musiclink-pro) — [1.20.44] - 2026-12-06
+
+### Security
+
+- **Cross-site POSTs are refused on all four public AJAX endpoints, and every rate budget gained a site-wide ceiling** (O32, from the 2026-12-06 security review). Two layers:
+  - **Same-origin gate** (`request_is_same_origin()`): `ajax_log_open`, `ajax_log_app`, `ajax_search` and `ajax_mint_link` now check the request's `Origin` header (falling back to `Referer` when a referrer policy stripped it) against this site's host and answer **403 before** spending a rate budget, an upstream Music Index/Fountain call or a log row. Only a *positive* mismatch is refused - a request carrying neither header (curl, a strict referrer policy) is not judged, since punishing it would be indistinguishable from punishing plain HTTP clients. This stops browser-driven cross-site spam of the beacons and the search relay, which is the CSRF-shaped part of the analytics-forgery risk.
+  - **Site-wide aggregate bucket**: `is_rate_limited()` keeps a second counter per bucket (`v4v_rl_all_<bucket>`) alongside the per-IP one, capped at `GLOBAL_RATE_FACTOR` (10x) the per-IP cap - `log` 300/min, `search` 300/min, `mint` 200/min, `resolve` 600/min, `card` 120/min at the defaults. It is checked only *after* the per-IP counter has allowed the request and is never advanced when over, so the sustained site-wide ceiling is exactly 10x the per-IP budget and hammering never extends a block. A client spread across N addresses can no longer multiply upstream traffic and log writes by N.
+  - **Documented residual (accepted):** `curl` can forge `Origin`/`Referer`, so scripted insertion of log rows at the shared-nonce provenance still survives - now *bounded* per IP and site-wide instead of unlimited. Auth-gating the beacons would remove it but would stop counting anonymous opens, which is what the Reports tab exists for.
+
+### Changed
+
+- **Clear now means "re-resolve"** (O14): a render with no cache row, or with a blanked Fountain column (the documented "force a fresh search"), skips remembered **positive** transient hits and goes live - `fountain_api_resolve()`, `fountain_resolve_legacy()` and `fountain_try_resolve()` take a `$bypass_positives` flag threaded from `render()`. Remembered *misses* are still honoured, so a Fountain/MI outage cannot turn every row-less view into blocking calls. Previously a Clear re-persisted the very 30-day hit it had just dropped within one page view, and blanking a link was silently defeated by the same transient.
+- **"Clear all" sweeps the lookup transients too** (`purge_lookup_transients()`): one prefix-`LIKE` delete over the options table covering the official-API lookup, legacy next-action hits, id reversal, album-page cache, both Music Index negative caches and the background-refresh attempt markers - value rows *and* their `_transient_timeout_*` partners. The rows were only half of the cache. Rate-limit counters, the search cache and short-link state are deliberately left alone; none of them describe a release.
+- **The "Show details" caret is a drawn chevron now, not a text glyph.** The `▾`/`▴` emoji was small, grey and mismatched against Share's link icon; the button now carries an inline SVG chevron in the same `1.25em` icon slot, stroked with `currentColor` so it reads as part of the control, and it rotates 180deg off `aria-expanded` in CSS - the toggle script no longer touches it, so caret, label and panel can never disagree.
+
+### Notes
+
+- Music Index needed no change: its positives live in cache rows alone and remembered failures are deliberately still honoured.
+- Local regression suite: `tests/test_stored_links.php` gained `O14` pins (blank row resolves LIVE rather than from the transient, Clear-all purges the resolve transients) and its S2/S4/H1 expectations were rewritten to the new semantics - S2 previously *pinned* the stale-cache behaviour - plus new `D1` pins for the chevron markup, the CSS rotation and the script's stepped-back ownership; `tests/test_log_limits.php` gained `X1`-`X10` (cross-site Origin/Referer refused, same-origin passes, no budget spent) and `G1`-`G5` (300 opens across 10 IPs all accepted, the 11th IP refused at the site-wide cap without advancing it); `tests/e2e/gen_page.php` swaps its two caret checks for the SVG/CSS ones. All 15 harnesses green (845 checks, including `fountain_live_test` 12/12 against the live API); `tests/` is gitignored tooling, so none of it is tracked. Mutation-checked: neutering the global bucket, the origin gate, the bypass flag, the purge or the SVG each fails its new pins.
+
 ## Resolver Pro (v4v-musiclink-pro) — [1.20.43] - 2026-12-06
 
 ### Security
