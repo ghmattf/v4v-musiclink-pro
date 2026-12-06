@@ -313,7 +313,7 @@ README usage sections for both versions gain the attribute.
 
 ---
 
-## O33. Hygiene backlog from the 2026-12-06 review (three informational nits)
+## O33. Hygiene backlog from the 2026-12-06 review (informational nits)
 
 **Status: Open** (informational; fix opportunistically, none is urgent).
 
