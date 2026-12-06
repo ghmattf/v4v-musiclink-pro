@@ -2,7 +2,7 @@
 /**
  * Plugin Name: V4V Music Link Resolver Pro
  * Description: PRO EDITION - isolated copy of V4V Music Link Resolver with entirely separate settings/options/cache/database storage from the standard edition, safe to run alongside it on the same site without conflicts. Uses the [musiclink_pro] shortcode (not [musiclink]). Provides guid-based cross-platform music links (Stablekraft, PodTunes.app, v4vmusic.com, Fountain) based on ?album={guid}&track={guid} in the page URL. With no guid supplied, shows a Music Index search box instead.
- * Version: 1.20.44
+ * Version: 1.20.45
  * Author: Matt Finlay
  *
  * USAGE:
@@ -328,9 +328,11 @@ class V4V_Music_Link_Resolver_Pro {
 	/**
 	 * Short share links (O30): /{page}/k3x9q2/. Codes are 6 characters from
 	 * this alphabet (lowercase letters and digits without the look-alikes
-	 * 0 o 1 l i), minted when a visitor clicks Share - never on a plain page
-	 * view - and kept in their own table so Clear-cache never breaks a link
-	 * that has already been shared.
+	 * 0 o 1 l i), minted on a deliberate act that CREATES the release URL -
+	 * a Share click, or a search pick, which now lands on the short link
+	 * instead of the long guid one - never on a plain page view, and kept in
+	 * their own table so Clear-cache never breaks a link that has already
+	 * been shared.
 	 */
 	const LINK_ALPHABET       = 'abcdefghjkmnpqrstuvwxyz23456789';
 	const LINKS_TABLE_VERSION = 1;
@@ -1640,11 +1642,13 @@ class V4V_Music_Link_Resolver_Pro {
 	}
 
 	/**
-	 * AJAX behind the Share button: returns the short URL for the release on
-	 * screen, minting its code on first use (O30 decision: only on a Share
-	 * click). The guids must resolve to a real release - so the table cannot
-	 * be filled with junk - and the page must be a published page holding
-	 * the shortcode. The client falls back to the long URL on any error.
+	 * AJAX behind the Share button AND behind a search pick: returns the
+	 * short URL for the release, minting its code on first use (O30
+	 * decision: only on a deliberate act that creates the URL - a Share
+	 * click or picking a search result - never on a plain page view). The
+	 * guids must resolve to a real release - so the table cannot be filled
+	 * with junk - and the page must be a published page holding the
+	 * shortcode. The client falls back to the long URL on any error.
 	 */
 	public function ajax_mint_link() {
 		check_ajax_referer( 'v4v_musiclink_pro_mint_link', 'nonce' );
@@ -3112,7 +3116,7 @@ class V4V_Music_Link_Resolver_Pro {
 		wp_enqueue_style( 'v4v-musiclink-pro' );
 		wp_add_inline_style( 'v4v-musiclink-pro', $this->inline_css() );
 
-		wp_register_script( 'v4v-musiclink-pro', false, array(), '1.20.44', true );
+		wp_register_script( 'v4v-musiclink-pro', false, array(), '1.20.45', true );
 		wp_enqueue_script( 'v4v-musiclink-pro' );
 		wp_localize_script( 'v4v-musiclink-pro', 'v4vMusicLinkPro', array(
 			'ajaxUrl'   => admin_url( 'admin-ajax.php' ),
@@ -3350,6 +3354,58 @@ class V4V_Music_Link_Resolver_Pro {
 					}
 				}
 
+				// A pick IS the moment the release URL comes into
+				// existence, so it is also the moment to mint the short
+				// link (O30) and land on /{page}/{code}/ instead of the
+				// long ?album=&track= form. Every failure - no page id on
+				// the container, no nonce, plain permalinks, the mint
+				// budget, an error payload, a slow answer - falls back to
+				// that long URL, which is exactly what this page used to
+				// build by itself.
+				function pickRelease(item) {
+					var longUrl = new URL(window.location.pathname, window.location.origin);
+					longUrl.searchParams.set("album", item.album_guid);
+					if (item.track_guid) {
+						longUrl.searchParams.set("track", item.track_guid);
+					}
+
+					var container = document.querySelector(".v4v-musiclink-pro");
+					var post = container ? container.getAttribute("data-post") : "";
+					var nonce = v4vMusicLinkPro.mintNonce;
+					if (!post || "0" === post || !nonce) {
+						window.location.href = longUrl.toString();
+						return;
+					}
+
+					var body = new URLSearchParams();
+					body.append("action", "v4v_musiclink_pro_mint_link");
+					body.append("nonce", nonce);
+					body.append("post", post);
+					body.append("album", item.album_guid);
+					body.append("track", item.track_guid || "");
+
+					// One navigation only: a slow mint answered after the
+					// timeout has already sent the visitor to the long URL
+					// must not yank them back.
+					var gone = false;
+					function go(href) {
+						if (gone) { return; }
+						gone = true;
+						window.location.href = href;
+					}
+
+					fetch(v4vMusicLinkPro.ajaxUrl, { method: "POST", body: body, keepalive: true })
+						.then(function (r) { return r.json(); })
+						.then(function (j) {
+							go(j && j.success && j.data && j.data.url ? j.data.url : longUrl.toString());
+						})
+						.catch(function () { go(longUrl.toString()); });
+
+					// A hung request must never strand the visitor on the
+					// search page with a dead click.
+					setTimeout(function () { go(longUrl.toString()); }, 5000);
+				}
+
 				function runSearch(page) {
 					var q = input.value.trim();
 					if (!q) { return; }
@@ -3420,12 +3476,11 @@ class V4V_Music_Link_Resolver_Pro {
 										fetch(v4vMusicLinkPro.ajaxUrl, { method: "POST", body: logBody, keepalive: true }).catch(function () {});
 									}
 
-									var url = new URL(window.location.pathname, window.location.origin);
-									url.searchParams.set("album", item.album_guid);
-									if (item.track_guid) {
-										url.searchParams.set("track", item.track_guid);
-									}
-									window.location.href = url.toString();
+									// The pick is the moment the release URL comes into
+									// existence, so it mints the short link and lands there
+									// (the long-URL fallback lives inside pickRelease). The
+									// beacon above still records the pick.
+									pickRelease(item);
 								});
 
 								li.appendChild(btn);
@@ -4288,7 +4343,13 @@ JS;
 	private function render_search_ui( $not_found_message = '' ) {
 		ob_start();
 		?>
-		<div class="v4v-musiclink-pro v4v-musiclink-pro-search">
+		<?php
+		// The page id the search pick's short-link mint needs: the
+		// search page has no Share button to carry it, and this root IS
+		// the .v4v-musiclink-pro element the pick handler reads. 0 = no
+		// post context, which the JS treats as "long URL only".
+		?>
+		<div class="v4v-musiclink-pro v4v-musiclink-pro-search" data-post="<?php echo esc_attr( (string) (int) get_the_ID() ); ?>">
 			<h1 class="v4v-musiclink-pro-search-title"><?php esc_html_e( 'V4V MusicLink', 'v4v-musiclink-pro' ); ?></h1>
 			<p class="v4v-musiclink-pro-search-subtitle"><?php esc_html_e( 'Powered by MusicIndex.org', 'v4v-musiclink-pro' ); ?></p>
 			<div class="v4v-musiclink-pro-search-row">
@@ -6161,7 +6222,14 @@ JS;
 
 		ob_start();
 		?>
-		<div class="v4v-musiclink-pro" data-album="<?php echo esc_attr( $album_guid ); ?>" data-track="<?php echo esc_attr( $track_guid ); ?>">
+		<?php
+		// data-post feeds the search pick's short-link mint: the search
+		// page has no Share button to read the page id from, and the mint
+		// endpoint needs a published page holding the shortcode. Same
+		// get_the_ID() the Share button below uses; 0 = no post context,
+		// which the JS treats as "long URL only".
+		?>
+		<div class="v4v-musiclink-pro" data-album="<?php echo esc_attr( $album_guid ); ?>" data-track="<?php echo esc_attr( $track_guid ); ?>" data-post="<?php echo esc_attr( (string) (int) get_the_ID() ); ?>">
 			<?php if ( $show_header && ( $title_line || $art_url ) ) : ?>
 				<div class="v4v-musiclink-pro-header">
 					<div class="v4v-musiclink-pro-info">
